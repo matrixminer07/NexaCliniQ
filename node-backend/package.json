@@ -1,5 +1,6 @@
 {
-  "name": "pharma-nexus-node-backend",
+  "name": "nexacliniq-node-backend",
+  "description": "NexaCliniQ Node.js API and static frontend server.",
   "version": "1.0.0",
   "private": true,
   "main": "src/index.js",

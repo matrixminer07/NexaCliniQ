@@ -37,7 +37,7 @@ export const SMILESInput: React.FC = () => {
     setResult(null);
 
     try {
-      const response = await apiPost('/predict-smiles', {
+      const response = await apiPost<SMILESResult>('/predict-smiles', {
         smiles: smiles.trim(),
         compound_name: compoundName.trim() || undefined
       });
@@ -47,9 +47,8 @@ export const SMILESInput: React.FC = () => {
       } else {
         setResult(response);
       }
-    } catch (err) {
+    } catch {
       setError('Failed to process SMILES. Please try again.');
-      console.error('SMILES prediction error:', err);
     } finally {
       setLoading(false);
     }

@@ -66,7 +66,7 @@ export default {
   daisyui: {
     themes: [
       {
-        novacura: {
+        nexacliniq: {
           primary: '#6366f1',
           secondary: '#22c55e',
           accent: '#4f46e5',

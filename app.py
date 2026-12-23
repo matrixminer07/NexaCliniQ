@@ -182,7 +182,26 @@ celery_app = create_celery_app()
 
 ASYNC_MODE = 'threading'
 
-# Import/stub service functions
+class ServiceUnavailableError(RuntimeError):
+    """Raised when a required backend service module is unavailable."""
+
+    code = "SERVICE_UNAVAILABLE"
+    status_code = 503
+
+    def __init__(self, service: str, message: Optional[str] = None) -> None:
+        self.service = service
+        super().__init__(message or f"Service '{service}' is unavailable.")
+
+
+def _service_unavailable_response(err: ServiceUnavailableError):
+    return jsonify({
+        "error": str(err),
+        "code": err.code,
+        "service": err.service,
+    }), err.status_code
+
+
+# Import service functions without silent fake fallbacks
 try:
     from services.financial_engine import compute_npv, run_monte_carlo
     from services.sensitivity import run_tornado
@@ -192,31 +211,37 @@ try:
     from services.scenario_manager import save_scenario, list_scenarios, get_scenario, delete_scenario
 except ImportError:
     def compute_npv(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"npv": 0}
+        raise ServiceUnavailableError("financial_engine", "Financial NPV calculation service is unavailable.")
     def run_monte_carlo(*args: Any, **kwargs: Any) -> Any:
-        return {"simulations": []}
+        raise ServiceUnavailableError("financial_engine", "Monte Carlo simulation service is unavailable.")
     def run_tornado(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"sensitivities": {}}
+        raise ServiceUnavailableError("sensitivity", "Sensitivity analysis service is unavailable.")
     def optimize_portfolio(compounds: Any, budget_m: float = 0) -> dict[str, Any]:
-        return {"optimized": []}
+        raise ServiceUnavailableError("portfolio_optimizer", "Portfolio optimization service is unavailable.")
     def generate_executive_report(*args: Any, **kwargs: Any) -> bytes:
-        return b""
+        raise ServiceUnavailableError("report_generator", "Executive PDF report service is unavailable.")
     def generate_transparency_report(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {}
+        raise ServiceUnavailableError("transparency_report", "Transparency report service is unavailable.")
     def save_scenario(name: str, inputs: Any, outputs: Any, tags: Optional[list[Any]] = None) -> str:
-        return "scenario_id"
+        raise ServiceUnavailableError("scenario_manager", "Scenario persistence service is unavailable.")
     def list_scenarios() -> list[dict[str, Any]]:
-        return []
+        raise ServiceUnavailableError("scenario_manager", "Scenario persistence service is unavailable.")
     def get_scenario(sid: str) -> Optional[dict[str, Any]]:
-        return {}
+        raise ServiceUnavailableError("scenario_manager", "Scenario persistence service is unavailable.")
     def delete_scenario(sid: str) -> None:
-        pass
+        raise ServiceUnavailableError("scenario_manager", "Scenario persistence service is unavailable.")
 
 def get_financial_detail_by_option():
-    return {"by_option": {}}
+    raise ServiceUnavailableError(
+        "strategic_financial_detail",
+        "Strategic financial detail service is unavailable.",
+    )
 
 def get_executive_summary():
-    return {"summary": ""}
+    raise ServiceUnavailableError(
+        "executive_summary_engine",
+        "Executive summary service is unavailable.",
+    )
 
 try:
     from services.strategic_financial_detail import get_financial_detail_by_option as _strategic_financial_detail
@@ -3106,31 +3131,39 @@ def add_note(cid):
 def get_scenarios():
     try:
         return jsonify(list_scenarios())
-    except Exception as e:
-        return jsonify({"error": f"Scenario listing error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Unable to load scenarios.", "code": "SCENARIO_LIST_FAILED"}), 500
 
 @app.route("/scenarios", methods=["POST"])
 @require_role('researcher', 'admin')
 def create_scenario():
     try:
-        d = request.get_json()
+        d = request.get_json() or {}
+        if not isinstance(d, dict):
+            return jsonify({"error": "Invalid scenario payload.", "code": "INVALID_PAYLOAD"}), 400
         sid = save_scenario(
-            d.get("name", "Untitled"), 
+            d.get("name", "Untitled"),
             d.get("inputs", {}),
-            d.get("outputs", {}), 
+            d.get("outputs", {}),
             d.get("tags", [])
         )
         return jsonify({"id": sid, "message": "Saved"}), 201
-    except Exception as e:
-        return jsonify({"error": f"Scenario creation error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Unable to save scenario.", "code": "SCENARIO_SAVE_FAILED"}), 500
 
 @app.route("/scenarios/<sid>", methods=["GET"])
 def fetch_scenario(sid):
     try:
         s = get_scenario(sid)
-        return jsonify(s) if s else (jsonify({"error": "Not found"}), 404)
-    except Exception as e:
-        return jsonify({"error": f"Scenario retrieval error: {str(e)}"}), 500
+        return jsonify(s) if s is not None else (jsonify({"error": "Not found", "code": "NOT_FOUND"}), 404)
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Unable to load scenario.", "code": "SCENARIO_GET_FAILED"}), 500
 
 @app.route("/scenarios/<sid>", methods=["DELETE"])
 @require_role('admin')
@@ -3138,8 +3171,10 @@ def del_scenario(sid):
     try:
         delete_scenario(sid)
         return jsonify({"deleted": sid})
-    except Exception as e:
-        return jsonify({"error": f"Scenario deletion error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Unable to delete scenario.", "code": "SCENARIO_DELETE_FAILED"}), 500
 
 # ── FEATURE 12: Portfolio optimisation ───────────────────────────────────────
 @app.route("/optimize-portfolio", methods=["POST"])
@@ -3147,15 +3182,17 @@ def portfolio():
     error_response = validate_model_loaded()
     if error_response:
         return error_response
-    
+
     try:
-        data = request.get_json()
+        data = request.get_json() or {}
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid portfolio payload.", "code": "INVALID_PAYLOAD"}), 400
         budget = data.get("budget_m", 500.0)
         compounds = data.get("compounds", [])
-        
+
         if not compounds:
-            return jsonify({"error": "No compounds provided"}), 400
-        
+            return jsonify({"error": "No compounds provided", "code": "INVALID_PAYLOAD"}), 400
+
         for c in compounds:
             c.setdefault("name", c.get("compound_name") or c.get("id") or "Unnamed")
             c.setdefault("development_cost_m", 120.0)
@@ -3164,12 +3201,14 @@ def portfolio():
             if "success_probability" not in c:
                 features, feature_error = parse_features(c, strict=False)
                 if feature_error:
-                    return jsonify({"error": f"Feature parsing error for {c.get('name')}: {feature_error}"}), 400
+                    return jsonify({"error": f"Feature parsing error for {c.get('name')}", "code": "INVALID_FEATURES"}), 400
                 c["success_probability"] = models.predict_single(model, features)
-        
+
         return jsonify(optimize_portfolio(compounds, budget_m=budget))
-    except Exception as e:
-        return jsonify({"error": f"Portfolio optimization error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Portfolio optimization failed.", "code": "PORTFOLIO_FAILED"}), 500
 
 # ── FEATURE 13: Financial NPV ─────────────────────────────────────────────────
 @app.route("/financial/npv", methods=["POST"])
@@ -3181,18 +3220,22 @@ def financial_npv():
             return err
         assert data is not None
         return jsonify(compute_npv(data))
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
     except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": f"NPV calculation error: {str(e)}"}), 500
+        return jsonify({"error": str(e), "code": "INVALID_INPUT"}), 400
+    except Exception:
+        return jsonify({"error": "NPV calculation failed.", "code": "NPV_FAILED"}), 500
 
 @app.route("/financial/sensitivity", methods=["POST"])
 @require_role('researcher', 'admin')
 def sensitivity():
     try:
         return jsonify(run_tornado(request.get_json()))
-    except Exception as e:
-        return jsonify({"error": f"Sensitivity analysis error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Sensitivity analysis failed.", "code": "SENSITIVITY_FAILED"}), 500
 
 
 # ── FEATURE 13B: Strategy and consulting deliverables ──────────────────────
@@ -3251,13 +3294,23 @@ def strategy_risk_register():
 @app.route("/strategy/financial-detail", methods=["GET"])
 @app.route("/api/strategy/financial-detail", methods=["GET"])
 def strategy_financial_detail():
-    return jsonify(get_financial_detail_by_option())
+    try:
+        return jsonify(get_financial_detail_by_option())
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Unable to load strategic financial details.", "code": "FINANCIAL_DETAIL_FAILED"}), 500
 
 
 @app.route("/strategy/executive-summary", methods=["GET"])
 @app.route("/api/strategy/executive-summary", methods=["GET"])
 def strategy_executive_summary():
-    return jsonify(get_executive_summary())
+    try:
+        return jsonify(get_executive_summary())
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Unable to load executive summary.", "code": "EXECUTIVE_SUMMARY_FAILED"}), 500
 
 # ── FEATURE 14: PDF Report ────────────────────────────────────────────────────
 @app.route("/export/pdf", methods=["POST"])
@@ -3265,16 +3318,20 @@ def export_pdf():
     try:
         data = request.get_json() or {}
         pdf_bytes = generate_executive_report(data)
+        if not pdf_bytes:
+            raise ServiceUnavailableError("report_generator", "Executive PDF report returned empty output.")
         buf = BytesIO(pdf_bytes)
         buf.seek(0)
         return send_file(
-            buf, 
-            mimetype="application/pdf", 
+            buf,
+            mimetype="application/pdf",
             as_attachment=True,
-            download_name=f"NovaCura_{datetime.today().strftime('%Y%m%d')}.pdf"
+            download_name=f"NexaCliniQ_{datetime.today().strftime('%Y%m%d')}.pdf"
         )
-    except Exception as e:
-        return jsonify({"error": f"PDF generation error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "PDF export failed.", "code": "PDF_EXPORT_FAILED"}), 500
 
 # ── FEATURE 15: Transparency report ──────────────────────────────────────────
 @app.route("/transparency-report", methods=["GET"])
@@ -3283,20 +3340,22 @@ def transparency():
     error_response = validate_model_loaded()
     if error_response:
         return error_response
-    
+
     try:
         cv = models.get_cv_report(model)
         return jsonify(generate_transparency_report(
             {"type": "Random Forest", "version": "1.0", "training_samples": 600},
             {
-                "accuracy": cv["accuracy"]["mean"], 
+                "accuracy": cv["accuracy"]["mean"],
                 "auc": cv["auc_roc"]["mean"],
-                "precision": cv["precision"],       
+                "precision": cv["precision"],
                 "recall": cv["recall"]
             }
         ))
-    except Exception as e:
-        return jsonify({"error": f"Transparency report error: {str(e)}"}), 500
+    except ServiceUnavailableError as e:
+        return _service_unavailable_response(e)
+    except Exception:
+        return jsonify({"error": "Transparency report generation failed.", "code": "TRANSPARENCY_FAILED"}), 500
 
 # ── FEATURE 16: CV report ─────────────────────────────────────────────────────
 @app.route("/model/cv-report", methods=["GET"])

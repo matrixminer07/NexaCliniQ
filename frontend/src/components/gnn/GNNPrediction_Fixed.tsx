@@ -37,7 +37,7 @@ const GNNPrediction: React.FC = () => {
     setResult(null);
 
     try {
-      const response = await apiRequest('/predict-gnn', {
+      const response = await apiRequest<GNNResult>('/predict-gnn', {
         method: 'POST',
         body: {
           smiles: smiles.trim(),
@@ -50,9 +50,8 @@ const GNNPrediction: React.FC = () => {
       } else {
         setResult(response);
       }
-    } catch (err) {
+    } catch {
       setError('Failed to process GNN prediction. Please try again.');
-      console.error('GNN prediction error:', err);
     } finally {
       setLoading(false);
     }

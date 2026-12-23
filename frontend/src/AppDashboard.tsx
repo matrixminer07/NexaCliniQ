@@ -42,24 +42,16 @@ const tabTitles: Record<TabKey, string> = {
   financial: 'Budget',
 }
 
-const apiDrivenTabs = new Set<TabKey>([
-  'predict',
-  'scenarios',
-  'executive-summary',
-  'market-sizing',
-  'risk-register',
-  'roadmap',
-  'financial-detail',
-  'history',
-])
-
-class TabErrorBoundary extends Component<{
-  resetKey: string
-  onError: (error: unknown) => void
-  children: React.ReactNode
-}, {
-  hasError: boolean
-}> {
+class TabErrorBoundary extends Component<
+  {
+    resetKey: string
+    onError: (error: unknown) => void
+    children: React.ReactNode
+  },
+  {
+    hasError: boolean
+  }
+> {
   state = { hasError: false }
 
   static getDerivedStateFromError() {
@@ -87,7 +79,10 @@ class TabErrorBoundary extends Component<{
 function getInitials(name: string | null | undefined): string {
   const parts = (name || '').trim().split(/\s+/).filter(Boolean)
   if (parts.length === 0) return 'U'
-  return parts.slice(0, 2).map((part) => part[0]?.toUpperCase() ?? '').join('')
+  return parts
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('')
 }
 
 function getErrorInfo(error: unknown): { message: string; is401: boolean } {
@@ -113,20 +108,12 @@ export function AppDashboard() {
   const [tabError, setTabError] = useState<string | null>(null)
   const [tabError401, setTabError401] = useState(false)
   const [retryTick, setRetryTick] = useState(0)
-  const [tabSwitchLoading, setTabSwitchLoading] = useState(false)
 
-  useSocketLiveStats()
+  const socketStatus = useSocketLiveStats()
 
   useEffect(() => {
     setTabError(null)
     setTabError401(false)
-    if (!apiDrivenTabs.has(tab)) {
-      setTabSwitchLoading(false)
-      return
-    }
-    setTabSwitchLoading(true)
-    const timeout = window.setTimeout(() => setTabSwitchLoading(false), 450)
-    return () => window.clearTimeout(timeout)
   }, [tab])
 
   function onRetry() {
@@ -186,32 +173,32 @@ export function AppDashboard() {
   const normalizedTab: TabKey = tabTitles[tab] ? tab : 'predict'
   const title = tabTitles[normalizedTab]
   const content = (
-    <TabShell
-      isLoading={apiDrivenTabs.has(normalizedTab) ? tabSwitchLoading : false}
-      error={tabError}
-      is401={tabError401}
-      onRetry={onRetry}
-    >
+    <TabShell isLoading={false} error={tabError} is401={tabError401} onRetry={onRetry}>
       <TabErrorBoundary resetKey={`${normalizedTab}-${retryTick}`} onError={onRenderError}>
         <Suspense
-          fallback={(
+          fallback={
             <TabShell isLoading>
               <div className="h-20" />
             </TabShell>
-          )}
+          }
         >
-          <PageErrorBoundary pageName={title}>
-            {page}
-          </PageErrorBoundary>
+          <PageErrorBoundary pageName={title}>{page}</PageErrorBoundary>
         </Suspense>
       </TabErrorBoundary>
     </TabShell>
   )
 
+  const streamLabel =
+    socketStatus === 'connected'
+      ? 'Live'
+      : socketStatus === 'connecting'
+        ? 'Connecting'
+        : 'Offline'
+
   return (
     <div
       className="pn-app-shell relative min-h-screen overflow-hidden bg-surface-base text-ink-primary"
-      data-theme="novacura"
+      data-theme="nexacliniq"
       style={{
         ['--sidebar-width' as string]: '220px',
         ['--topbar-height' as string]: '72px',
@@ -249,26 +236,33 @@ export function AppDashboard() {
               <div className="min-w-0 flex items-center gap-3 md:gap-4">
                 <div className="hidden md:block h-8 w-[3px] rounded-full bg-gradient-to-b from-cyan-300 via-indigo-400 to-emerald-300 opacity-90" />
                 <div className="min-w-0">
-                  <p className="pn-topbar-kicker">Decision Workspace</p>
+                  <p className="pn-topbar-kicker">NexaCliniQ Workspace</p>
                   <h1 className="pn-topbar-title truncate">{title}</h1>
                 </div>
                 <div className="hidden xl:flex items-center gap-2 text-[11px]">
                   <span className="pn-stat-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--dot-api)' }} />
                     <span className="text-ink-tertiary">Predictions</span>
-                    <span className="font-semibold text-ink-primary">{totalAnalysed.toLocaleString()}</span>
+                    <span className="font-semibold text-ink-primary">
+                      {totalAnalysed !== null ? totalAnalysed.toLocaleString() : '—'}
+                    </span>
                   </span>
                   <span className="pn-stat-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
                     <span className="h-1.5 w-1.5 rounded-full bg-state-caution" />
-                    <span className="text-ink-tertiary">Accuracy</span>
-                    <span className="font-semibold text-ink-primary">{passRate.toFixed(1)}%</span>
+                    <span className="text-ink-tertiary">Pass Rate</span>
+                    <span className="font-semibold text-ink-primary">
+                      {passRate !== null ? `${passRate.toFixed(1)}%` : '—'}
+                    </span>
                   </span>
                   <span className="pn-stat-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
-                    <span className="relative flex h-2 w-2">
-                      <span className="absolute inline-flex h-full w-full rounded-full animate-ping opacity-75" style={{ backgroundColor: 'var(--dot-live)' }} />
-                      <span className="relative inline-flex rounded-full h-2 w-2" style={{ backgroundColor: 'var(--dot-live)' }} />
-                    </span>
-                    <span className="font-semibold text-ink-primary">Live</span>
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{
+                        backgroundColor:
+                          socketStatus === 'connected' ? 'var(--dot-api)' : 'var(--dot-static)',
+                      }}
+                    />
+                    <span className="font-semibold text-ink-primary">{streamLabel}</span>
                   </span>
                 </div>
               </div>

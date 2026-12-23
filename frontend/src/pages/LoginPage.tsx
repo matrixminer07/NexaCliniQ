@@ -117,7 +117,6 @@ export function LoginPage() {
       navigate(redirectPath, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed. Please try again.')
-      console.error(err)
     } finally {
       setLoading(false)
     }
@@ -140,7 +139,6 @@ export function LoginPage() {
       navigate(redirectPath, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid MFA code. Please try again.')
-      console.error(err)
     } finally {
       setLoading(false)
     }
@@ -170,7 +168,6 @@ export function LoginPage() {
       navigate(redirectPath, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed. Please try again.')
-      console.error(err)
     } finally {
       setLoading(false)
     }
@@ -191,7 +188,6 @@ export function LoginPage() {
       navigate(redirectPath, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google authentication failed. Please try again.')
-      console.error(err)
     } finally {
       setLoading(false)
     }

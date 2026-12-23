@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Component, type ReactNode } from 'react'
 
 type PageErrorBoundaryProps = {
   children: ReactNode
@@ -17,8 +17,8 @@ export class PageErrorBoundary extends Component<PageErrorBoundaryProps, PageErr
     return { hasError: true, error }
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`${this.props.pageName} crashed:`, error, info)
+  componentDidCatch() {
+    // Error details are captured in state and rendered safely inside the boundary.
   }
 
   render() {

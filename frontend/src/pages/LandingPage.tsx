@@ -5,21 +5,9 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import Particles, { initParticlesEngine } from '@tsparticles/react'
 import { loadSlim } from '@tsparticles/slim'
 import { Link } from 'react-router-dom'
-import { api } from '@/services/api'
+import { api, type AnalysisResponse, type StrategyFeedOption } from '@/services/api'
 
-type StrategyOption = {
-  id: string
-  name: string
-  summary: string
-  timeline: string
-  focus: string
-}
-
-type AnalysisResponse = {
-  betterOption: string
-  rationale: string
-  riskNote: string
-}
+type StrategyOption = StrategyFeedOption
 
 type StrategyFilter = 'all' | 'ai-first' | 'hybrid' | 'traditional'
 
@@ -87,7 +75,7 @@ const team = [
 const testimonials = [
   {
     quote:
-      'NexaClinIQ gave us a board-level strategy map in under two weeks and uncovered a partnership thesis we had overlooked.',
+      'NexaCliniQ gave us a board-level strategy map in under two weeks and uncovered a partnership thesis we had overlooked.',
     name: 'COO, MidCap Biotech',
   },
   {
@@ -124,7 +112,7 @@ const faqItems = [
     answer: 'Most organizations receive a first strategic decision pack within 10-15 business days.',
   },
   {
-    question: 'Can NexaClinIQ support portfolio prioritization across multiple assets?',
+    question: 'Can NexaCliniQ support portfolio prioritization across multiple assets?',
     answer:
       'Yes. We rank assets using probability of technical success, market attractiveness, capital intensity, and timeline risk to support portfolio sequencing.',
   },
@@ -144,7 +132,7 @@ const faqItems = [
       'Yes. We model milestone pathways around IND-enabling, Phase transitions, and evidence requirements to keep strategy aligned with regulatory timing.',
   },
   {
-    question: 'What data does NexaClinIQ need to get started?',
+    question: 'What data does NexaCliniQ need to get started?',
     answer:
       'A baseline can begin with target program summaries, stage status, assumptions, and budget constraints. We then enrich with internal and external datasets.',
   },
@@ -175,18 +163,6 @@ function inferStrategyType(option: StrategyOption): Exclude<StrategyFilter, 'all
   if (text.includes('hybrid')) return 'hybrid'
   if (text.includes('traditional') || text.includes('legacy')) return 'traditional'
   return 'ai-first'
-}
-
-function getStrategyConfidence(option: StrategyOption): number {
-  const seed = `${option.id}-${option.name}-${option.timeline}`
-  let hash = 0
-
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash << 5) - hash + seed.charCodeAt(i)
-    hash |= 0
-  }
-
-  return 78 + (Math.abs(hash) % 21)
 }
 
 function getConfidenceTrend(option: StrategyOption): { arrow: string; label: string; tone: string } {
@@ -240,7 +216,9 @@ export function LandingPage() {
   const [particlesReady, setParticlesReady] = useState(false)
   const [showAllFaqs, setShowAllFaqs] = useState(false)
   const [strategiesLoading, setStrategiesLoading] = useState(true)
+  const [strategiesError, setStrategiesError] = useState<string | null>(null)
   const [analysisLoading, setAnalysisLoading] = useState(true)
+  const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [strategyFilter, setStrategyFilter] = useState<StrategyFilter>('all')
   const kpiRef = useRef<HTMLDivElement | null>(null)
 
@@ -278,20 +256,45 @@ export function LandingPage() {
   }, [])
 
   useEffect(() => {
+    let active = true
     setStrategiesLoading(true)
+    setStrategiesError(null)
     setAnalysisLoading(true)
+    setAnalysisError(null)
 
     api
-      .nexusStrategies()
-      .then((res) => setStrategies(res.options))
-      .catch(() => setStrategies([]))
-      .finally(() => setStrategiesLoading(false))
+      .strategiesFeed()
+      .then((res) => {
+        if (active) setStrategies(res.options)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setStrategies([])
+        setStrategiesError(error instanceof Error ? error.message : 'Strategy feed is unavailable.')
+      })
+      .finally(() => {
+        if (active) setStrategiesLoading(false)
+      })
 
     api
-      .nexusAnalysis({ mode: 'ai-vs-traditional' })
-      .then((res) => setAnalysis(res))
-      .catch(() => setAnalysis(null))
-      .finally(() => setAnalysisLoading(false))
+      .analysisFeed({ mode: 'ai-vs-traditional' })
+      .then((res) => {
+        if (active) setAnalysis(res)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setAnalysis(null)
+        setAnalysisError(error instanceof Error ? error.message : 'Analysis feed is unavailable.')
+      })
+      .finally(() => {
+        if (active) setAnalysisLoading(false)
+      })
+
+    return () => {
+      active = false
+      api.cancel('landing:strategies')
+      api.cancel('landing:analysis')
+    }
   }, [])
 
   const particleOptions = useMemo(
@@ -317,12 +320,8 @@ export function LandingPage() {
   )
 
   const filteredStrategies = useMemo(() => {
-    const source =
-      strategyFilter === 'all'
-        ? strategies
-        : strategies.filter((option) => inferStrategyType(option) === strategyFilter)
-
-    return [...source].sort((a, b) => getStrategyConfidence(b) - getStrategyConfidence(a))
+    if (strategyFilter === 'all') return strategies
+    return strategies.filter((option) => inferStrategyType(option) === strategyFilter)
   }, [strategies, strategyFilter])
 
   async function onContactSubmit(event: FormEvent<HTMLFormElement>) {
@@ -332,8 +331,8 @@ export function LandingPage() {
     const payload = {
       name: 'Newsletter Subscriber',
       email,
-      company: 'NexaClinIQ Newsletter',
-      message: 'Please add me to NexaClinIQ updates.',
+      company: 'NexaCliniQ Newsletter',
+      message: 'Please add me to NexaCliniQ updates.',
     }
 
     try {
@@ -354,10 +353,10 @@ export function LandingPage() {
       >
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between gap-6">
           <div className="flex items-center gap-4 shrink-0">
-            <a href="#hero" className="inline-flex items-center" aria-label="NexaClinIQ Home">
+            <a href="#hero" className="inline-flex items-center" aria-label="NexaCliniQ Home">
               <img
                 src="/logo.png"
-                alt="NexaClinIQ"
+                alt="NexaCliniQ"
                 className="h-12 w-auto object-contain"
               />
             </a>
@@ -398,7 +397,7 @@ export function LandingPage() {
           transition={{ duration: 0.8, ease: 'easeOut' }}
           className="relative z-10 text-center max-w-4xl"
         >
-          <p className="uppercase tracking-[0.28em] text-xs text-[#8ba8c4] mb-6">NexaClinIQ Strategy Intelligence</p>
+          <p className="uppercase tracking-[0.28em] text-xs text-[#8ba8c4] mb-6">NexaCliniQ Strategy Intelligence</p>
           <h1 className="font-display text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-bold leading-[1.24] md:leading-[1.16] max-w-4xl mx-auto">
             <span className="block">AI is Redefining</span>
             <span className="block">Drug Discovery</span>
@@ -503,7 +502,7 @@ export function LandingPage() {
         <div>
           <h2 className="font-display text-4xl md:text-5xl">Who We Are</h2>
           <p className="mt-5 text-[#8ba8c4] leading-relaxed">
-            NexaClinIQ combines translational science, AI systems engineering, and biopharma operating expertise to
+            NexaCliniQ combines translational science, AI systems engineering, and biopharma operating expertise to
             help leadership teams make bolder decisions with clearer evidence.
           </p>
           <div className="mt-8 grid sm:grid-cols-2 gap-6">
@@ -668,9 +667,11 @@ export function LandingPage() {
                 <div className="flex items-start justify-between gap-3">
                   <p className="text-[11px] uppercase tracking-[0.2em] text-[#00c2ff]">{strategyTypeLabel[inferStrategyType(option)]}</p>
                   <div className="flex flex-col items-end gap-1">
-                    <span className="rounded-full border border-[rgba(0,194,255,0.45)] bg-[rgba(0,194,255,0.13)] px-2.5 py-1 text-[11px] font-semibold text-[#9ddff6]">
-                      Confidence {getStrategyConfidence(option)}%
-                    </span>
+                    {typeof option.confidence_pct === 'number' ? (
+                      <span className="rounded-full border border-[rgba(0,194,255,0.45)] bg-[rgba(0,194,255,0.13)] px-2.5 py-1 text-[11px] font-semibold text-[#9ddff6]">
+                        Confidence {option.confidence_pct.toFixed(0)}%
+                      </span>
+                    ) : null}
                     <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${trend.tone}`}>
                       {trend.arrow} {trend.label}
                     </span>
@@ -695,18 +696,12 @@ export function LandingPage() {
 
         {!strategiesLoading && strategies.length === 0 && (
           <div className="mt-6 rounded-2xl border border-[rgba(255,255,255,0.1)] bg-[rgba(255,255,255,0.03)] p-6">
-            <p className="text-sm uppercase tracking-[0.18em] text-[#8ba8c4]">Strategy feed unavailable</p>
-            <h3 className="mt-2 font-display text-2xl text-white">Curated strategy templates are still available</h3>
-            <p className="mt-3 text-[#8ba8c4]">
-              While live scenarios refresh, teams can continue with template-driven planning for trial design, capital allocation, and partner strategy.
+            <p className="text-sm uppercase tracking-[0.18em] text-[#8ba8c4]">
+              {strategiesError ? 'Strategy feed unavailable' : 'No strategy options published'}
             </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {strategyHighlights.map((highlight) => (
-                <span key={`fallback-${highlight}`} className="rounded-full bg-[rgba(255,255,255,0.06)] px-3 py-1 text-xs text-[#8ba8c4]">
-                  {highlight}
-                </span>
-              ))}
-            </div>
+            <p className="mt-3 text-[#8ba8c4]">
+              {strategiesError ?? 'The server returned zero strategy options.'}
+            </p>
           </div>
         )}
 
@@ -719,9 +714,15 @@ export function LandingPage() {
           </div>
         )}
 
+        {!analysisLoading && analysisError && !analysis && (
+          <div className="mt-6 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-5 text-sm text-amber-100">
+            {analysisError}
+          </div>
+        )}
+
         {!analysisLoading && analysis && (
           <div className="mt-6 rounded-2xl border border-[rgba(255,255,255,0.1)] bg-[rgba(255,255,255,0.03)] p-6">
-            <p className="text-sm text-[#8ba8c4]">AI Comparison</p>
+            <p className="text-sm text-[#8ba8c4]">Strategy Comparison</p>
             <h3 className="mt-2 font-display text-2xl text-[#00c2ff]">{analysis.betterOption}</h3>
             <p className="mt-3 text-[#8ba8c4] leading-relaxed">{analysis.rationale}</p>
             <p className="mt-2 text-sm text-[#8ba8c4]">{analysis.riskNote}</p>
@@ -847,7 +848,7 @@ export function LandingPage() {
       </section>
 
       <footer className="max-w-6xl mx-auto px-6 py-10 flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-[#8ba8c4]">
-        <p className="font-display text-white">NexaClinIQ</p>
+        <p className="font-display text-white">NexaCliniQ</p>
         <div className="flex items-center gap-5">
           <a href="#hero" className="hover:text-white">Home</a>
           <a href="#services" className="hover:text-white">Services</a>
@@ -858,7 +859,7 @@ export function LandingPage() {
           <a href="#" className="hover:text-white">LinkedIn</a>
           <a href="#" className="hover:text-white">X</a>
         </div>
-        <p>Copyright 2026 NexaClinIQ. All rights reserved.</p>
+        <p>Copyright 2026 NexaCliniQ. All rights reserved.</p>
       </footer>
     </div>
   )

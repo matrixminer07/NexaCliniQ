@@ -23,12 +23,12 @@ const TherapeuticAreas: React.FC = () => {
   useEffect(() => {
     const fetchTherapeuticAreas = async () => {
       try {
-        const response = await apiRequest('/therapeutic-areas');
+        const response = await apiRequest<{ therapeutic_areas?: Record<string, TherapeuticArea> }>('/therapeutic-areas');
         if (response.therapeutic_areas) {
           setAreas(response.therapeutic_areas);
         }
-      } catch (error) {
-        console.error('Failed to fetch therapeutic areas:', error);
+      } catch {
+        setAreas({});
       } finally {
         setLoading(false);
       }

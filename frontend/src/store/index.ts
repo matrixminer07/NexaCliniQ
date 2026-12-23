@@ -31,10 +31,10 @@ interface AppState {
   setPrediction: (prediction: PredictionResponse | null) => void
   counterfactual: CounterfactualResponse | null
   setCounterfactual: (counterfactual: CounterfactualResponse | null) => void
-  totalAnalysed: number
-  passRate: number
-  yearsSaved: number
-  setLiveMetrics: (values: { totalAnalysed: number; passRate: number; yearsSaved: number }) => void
+  totalAnalysed: number | null
+  passRate: number | null
+  yearsSaved: number | null
+  setLiveMetrics: (values: { totalAnalysed: number | null; passRate: number | null; yearsSaved: number | null }) => void
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -59,9 +59,8 @@ export const useAppStore = create<AppState>((set) => ({
   setPrediction: (prediction) => set({ prediction }),
   counterfactual: null,
   setCounterfactual: (counterfactual) => set({ counterfactual }),
-  totalAnalysed: 847,
-  passRate: 31,
-  yearsSaved: 3.4,
+  totalAnalysed: null,
+  passRate: null,
+  yearsSaved: null,
   setLiveMetrics: (values) => set(values),
 }))
-

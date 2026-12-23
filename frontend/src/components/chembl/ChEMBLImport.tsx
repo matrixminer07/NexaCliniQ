@@ -5,12 +5,23 @@ import { apiRequest } from '../../utils/api';
 
 const { Title, Text } = Typography;
 
+interface ChEMBLImportResponse {
+  error?: string
+  message?: string
+  metrics?: {
+    n_train?: number
+    n_test?: number
+    cv_auc_mean?: number
+    data_source?: string
+  }
+}
+
 const ChEMBLImport: React.FC = () => {
   const [targetId, setTargetId] = useState('');
   const [gene, setGene] = useState('');
   const [maxRecords, setMaxRecords] = useState(100);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<ChEMBLImportResponse | null>(null);
   const [error, setError] = useState('');
 
   const handleImport = async () => {
@@ -24,14 +35,14 @@ const ChEMBLImport: React.FC = () => {
     setResult(null);
 
     try {
-      const body: any = { max_records: maxRecords };
+      const body: Record<string, string | number> = { max_records: maxRecords };
       if (targetId.trim()) {
         body.target_id = targetId.trim();
       } else if (gene.trim()) {
         body.gene = gene.trim();
       }
 
-      const response = await apiRequest('/data/import-chembl', {
+      const response = await apiRequest<ChEMBLImportResponse>('/data/import-chembl', {
         method: 'POST',
         body: body
       });
@@ -41,9 +52,8 @@ const ChEMBLImport: React.FC = () => {
       } else {
         setResult(response);
       }
-    } catch (err) {
+    } catch {
       setError('Failed to import ChEMBL data. Please try again.');
-      console.error('ChEMBL import error:', err);
     } finally {
       setLoading(false);
     }

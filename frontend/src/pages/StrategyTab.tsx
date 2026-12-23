@@ -12,9 +12,12 @@ export function StrategyTab() {
     <section className="space-y-4">
       <Card>
         <Typography.Title level={4} style={{ marginBottom: 8 }}>Strategy Comparison Dashboard</Typography.Title>
-        <Typography.Paragraph style={{ marginBottom: 0 }}>
-          NexaClinIQ should prioritize Strategy A for strongest combined scientific defensibility, time-to-market, and ROI within the 5-year, $500M constraint.
+        <Typography.Paragraph style={{ marginBottom: 8 }}>
+          Compare Strategy A, B, and C across scientific defensibility, timeline, capital efficiency, and regulatory complexity for NexaCliniQ.
         </Typography.Paragraph>
+        <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+          Illustrative planning template — not live database records or model output. Connect Supabase strategy tables to replace these reference scenarios.
+        </div>
       </Card>
 
       <Card title="Three-Option Comparative Analysis">

@@ -13,10 +13,12 @@ import {
 import { defaultRoiInputs, roiCalculator } from '@/components/strategy/novacuraData'
 import { formatMillions } from '@/utils/numberFormat'
 import { downloadCsv, exportChartAsPng } from '@/utils/export'
+import { formatUserError } from '@/adapters'
 import { DarkTooltip } from '@/components/DarkTooltip'
 
 export function FinancialTab() {
   const chartRef = useRef<HTMLDivElement | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
   const [allocations, setAllocations] = useState({
     strategyA: defaultRoiInputs.strategyA,
     strategyB: defaultRoiInputs.strategyB,
@@ -82,9 +84,12 @@ export function FinancialTab() {
     <section className="space-y-4">
       <Card>
         <h2 className="font-display text-lg mb-1">Budget / ROI Simulator</h2>
-        <p className="text-sm text-ink-secondary mb-4">
-          Allocate exactly $500 million across the three strategies and project cumulative 5-year returns.
+        <p className="text-sm text-ink-secondary mb-3">
+          Allocate $500 million across three planning tracks using the client-side assumption calculator.
         </p>
+        <div className="mb-4 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+          Interactive planning calculator using fixed multiplier assumptions — not live financial forecasts or database records.
+        </div>
         <div className="grid md:grid-cols-3 gap-4">
           <div>
             <div className="label">Strategy A allocation</div>
@@ -116,7 +121,14 @@ export function FinancialTab() {
             <button
               type="button"
               className="btn-ghost"
-              onClick={() => downloadCsv('budget-return-projection.csv', exportRows)}
+              onClick={() => {
+                setExportError(null)
+                try {
+                  downloadCsv('budget-return-projection.csv', exportRows)
+                } catch (err) {
+                  setExportError(formatUserError(err, 'CSV export unavailable.'))
+                }
+              }}
               disabled={!hasChartData}
             >
               Export CSV
@@ -124,13 +136,23 @@ export function FinancialTab() {
             <button
               type="button"
               className="btn-ghost"
-              onClick={() => void exportChartAsPng(chartRef.current, 'budget-return-projection')}
+              onClick={() => {
+                setExportError(null)
+                void exportChartAsPng(chartRef.current, 'budget-return-projection').catch((err) => {
+                  setExportError(formatUserError(err, 'PNG export unavailable.'))
+                })
+              }}
               disabled={!hasChartData}
             >
               Export PNG
             </button>
           </div>
         </div>
+        {exportError ? (
+          <div role="alert" className="mb-3 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-100">
+            {exportError}
+          </div>
+        ) : null}
         {!hasChartData ? (
           <div className="h-[300px] flex items-center justify-center text-ink-secondary">No data available</div>
         ) : (

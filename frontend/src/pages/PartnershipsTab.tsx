@@ -20,9 +20,12 @@ export function PartnershipsTab() {
     <section className="space-y-4">
       <Card>
         <Typography.Title level={4} style={{ marginBottom: 8 }}>Partnerships Map</Typography.Title>
-        <Typography.Paragraph style={{ marginBottom: 0 }}>
-          Targeted partners strengthen AI infrastructure, translational execution, and commercialization options.
+        <Typography.Paragraph style={{ marginBottom: 8 }}>
+          Illustrative partner categories for AI infrastructure, translational execution, and commercialization planning.
         </Typography.Paragraph>
+        <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+          Illustrative planning template — relevance scores are static reference assumptions, not live CRM or model metrics.
+        </div>
       </Card>
 
       <Card>

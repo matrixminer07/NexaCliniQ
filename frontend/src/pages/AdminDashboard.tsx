@@ -118,7 +118,9 @@ function buildHeatmapCells(audit: AuditItem[]) {
   )
 }
 
-function buildDriftTrend(alerts: DriftAlert[]) {
+type DriftPoint = { day: string; [key: string]: number | string }
+
+function buildDriftTrend(alerts: DriftAlert[]): DriftPoint[] {
   const features = ['toxicity', 'bioavailability', 'solubility', 'binding', 'molecular_weight']
   const days = Array.from({ length: 7 }).map((_, idx) => {
     const d = new Date()
@@ -129,30 +131,29 @@ function buildDriftTrend(alerts: DriftAlert[]) {
     }
   })
 
-  return days.map((dayMeta, idx) => {
+  return days.map((dayMeta) => {
     const dayAlerts = alerts.filter((alert) => alert.detected_at.slice(0, 10) === dayMeta.dateKey)
-    const row: Record<string, string | number> = { day: dayMeta.day }
+    const row: DriftPoint = { day: dayMeta.day }
     for (const feature of features) {
       const found = dayAlerts.find((alert) => alert.feature_name === feature)
-      const base = found?.kl_divergence ?? 0.01 + idx * 0.002
-      row[feature] = Number(base.toFixed(4))
+      row[feature] = Number((found?.kl_divergence ?? 0).toFixed(4))
     }
     return row
   })
 }
 
-function buildCalibrationPoints(stats: AdminAnalyticsStats | null) {
-  const passRate = Math.max(0.1, Math.min(0.95, stats?.pass_rate ?? 0.5))
-  const avg = Math.max(0.1, Math.min(0.95, stats?.average_probability ?? 0.5))
-  return Array.from({ length: 10 }).map((_, idx) => {
-    const predicted = (idx + 1) / 10
-    const adjustment = (avg - 0.5) * 0.1
-    const actual = Math.max(0, Math.min(1, predicted * (0.75 + passRate * 0.4) + adjustment - 0.04))
-    return {
-      predicted: Number(predicted.toFixed(2)),
-      actual: Number(actual.toFixed(2)),
-    }
-  })
+function buildCalibrationPoints(stats: AdminAnalyticsStats | null): Array<{ predicted: number; actual: number }> {
+  const latest = stats?.latest_model
+  if (!latest || !Array.isArray(latest.calibration_points)) {
+    return []
+  }
+  return latest.calibration_points.filter(
+    (point): point is { predicted: number; actual: number } =>
+      Boolean(point) &&
+      typeof point === 'object' &&
+      typeof (point as { predicted?: unknown }).predicted === 'number' &&
+      typeof (point as { actual?: unknown }).actual === 'number'
+  )
 }
 
 function timeAgo(timestamp: number) {
@@ -363,36 +364,13 @@ export function AdminDashboard() {
   const refreshSecurity = useCallback(async () => {
     setLoading((prev) => ({ ...prev, security: true }))
     try {
-      const queueSeed = (stats?.daily_volume_7d ?? []).slice(0, 8)
-      const queue = queueSeed.map((entry, idx) => {
-        const probability = Math.max(0.05, Math.min(0.95, (entry.count % 100) / 100))
-        return {
-          id: `q-${idx}`,
-          compound_id: `CMP-${1000 + idx}`,
-          predicted_probability: Number(probability.toFixed(4)),
-          entropy: Number((0.25 + idx * 0.04).toFixed(4)),
-          added_at: new Date(Date.now() - idx * 7_200_000).toISOString(),
-        }
-      })
-      setQueueRows(queue)
-
-      const sessions = users.slice(0, 8).map((u, idx) => ({
-        token: `sess-${u.id}-${idx}`,
-        user: u.name || 'Unknown',
-        email: u.email,
-        role: u.role,
-        created_at: new Date(Date.now() - (idx + 1) * 3_600_000).toISOString(),
-        expires_at: new Date(Date.now() + (idx + 1) * 3_600_000).toISOString(),
-        ip: `10.10.0.${20 + idx}`,
-      }))
-      setSessionRows(sessions)
+      setQueueRows([])
+      setSessionRows([])
       setErrors((prev) => ({ ...prev, security: null }))
-    } catch (error) {
-      setErrors((prev) => ({ ...prev, security: error instanceof Error ? error.message : 'Failed to load security data' }))
     } finally {
       setLoading((prev) => ({ ...prev, security: false }))
     }
-  }, [stats, users])
+  }, [])
 
   const refreshAll = useCallback(async () => {
     await Promise.all([refreshOverview(), refreshUsers(), refreshAudit(), refreshModels()])
@@ -417,10 +395,12 @@ export function AdminDashboard() {
   const driftTrend = useMemo(() => buildDriftTrend(driftAlerts), [driftAlerts])
   const calibrationPoints = useMemo(() => buildCalibrationPoints(stats), [stats])
   const tracking = useMemo(() => computeTrackingSummary(auditRows, stats), [auditRows, stats])
-  const predictionDelta = useMemo(
-    () => formatDelta(stats?.predictions_today ?? 0, stats?.predictions_yesterday ?? 0),
-    [stats?.predictions_today, stats?.predictions_yesterday]
-  )
+  const predictionDelta = useMemo(() => {
+    if (stats?.predictions_today === undefined || stats?.predictions_yesterday === undefined) {
+      return null
+    }
+    return formatDelta(stats.predictions_today, stats.predictions_yesterday)
+  }, [stats?.predictions_today, stats?.predictions_yesterday])
   const refreshCountdown = useMemo(() => {
     const elapsedSec = Math.floor((Date.now() - lastHealthAt) / 1000)
     return Math.max(0, 30 - elapsedSec)
@@ -494,8 +474,8 @@ export function AdminDashboard() {
             <StatCard
               label="Predictions Today"
               value={String(stats?.predictions_today ?? stats?.total_predictions ?? 0)}
-              delta={`${predictionDelta} vs yesterday`}
-              deltaTone={predictionDelta.startsWith('-') ? 'warning' : 'success'}
+              delta={predictionDelta ? `${predictionDelta} vs yesterday` : 'No daily delta reported'}
+              deltaTone={predictionDelta?.startsWith('-') ? 'warning' : 'success'}
             />
             <StatCard
               label="Requests Last Hour"
@@ -511,14 +491,20 @@ export function AdminDashboard() {
             />
             <StatCard
               label="Model AUC"
-              value={Number(stats?.latest_model?.val_auc ?? stats?.model_auc ?? 0).toFixed(4)}
+              value={
+                typeof stats?.latest_model?.val_auc === 'number'
+                  ? stats.latest_model.val_auc.toFixed(4)
+                  : typeof stats?.model_auc === 'number'
+                    ? stats.model_auc.toFixed(4)
+                    : '—'
+              }
               delta={`Drift alerts: ${stats?.drift_alert_count_30d ?? driftAlerts.length}`}
               deltaTone={(stats?.drift_alert_count_30d ?? 0) > 10 ? 'warning' : 'success'}
             />
             <StatCard
               label="Active Sessions"
-              value={String(stats?.active_sessions ?? sessionRows.length)}
-              delta={`${(((stats?.pass_rate ?? 0) * 100) || 0).toFixed(1)}% pass`}
+              value={typeof stats?.active_sessions === 'number' ? String(stats.active_sessions) : '—'}
+              delta={`${(stats?.pass_rate ?? 0).toFixed(1)}% pass`}
               deltaTone="success"
             />
           </div>
@@ -623,7 +609,8 @@ export function AdminDashboard() {
             loading={loading.overview}
             error={errors.overview}
             onAcknowledge={(id) => {
-              setDriftAlerts((prev) => prev.map((alert) => (alert.id === id ? { ...alert, acknowledged_by: user.email } : alert)))
+              const acknowledgedBy = user?.email ?? 'admin'
+              setDriftAlerts((prev) => prev.map((alert) => (alert.id === id ? { ...alert, acknowledged_by: acknowledgedBy } : alert)))
               toast.success('Drift alert acknowledged')
             }}
           />

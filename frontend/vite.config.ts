@@ -11,28 +11,10 @@ export default defineConfig({
     alias: { '@': path.resolve(__dirname, './src') }
   },
   server: {
-    port: 5173,
-    open: '/app',
-    proxy: {
-      '^/api/(strategies|analysis|contact)(/.*)?$': {
-        target: 'http://127.0.0.1:5050',
-        changeOrigin: true
-      },
-      '^/api/auth(/.*)?$': {
-        target: 'http://127.0.0.1:5000',
-        changeOrigin: true,
-        rewrite: p => p.replace(/^\/api/, '')
-      },
-      '^/api/.*': {
-        target: 'http://127.0.0.1:5000',
-        changeOrigin: true,
-        rewrite: p => p.replace(/^\/api/, '')
-      },
-      '/socket.io': {
-        target: 'http://127.0.0.1:5000',
-        ws: true
-      }
-    }
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+    open: false,
   },
   build: {
     chunkSizeWarningLimit: 1000,

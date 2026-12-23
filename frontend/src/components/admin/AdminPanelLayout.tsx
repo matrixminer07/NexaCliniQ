@@ -20,7 +20,7 @@ export function AdminPanelLayout({ title, subtitle, children, onRefresh, refresh
   }
 
   return (
-    <div className="min-h-screen bg-surface-base text-ink-primary" data-theme="novacura">
+    <div className="min-h-screen bg-surface-base text-ink-primary" data-theme="nexacliniq">
       <main className="max-w-[1300px] mx-auto p-6 md:p-8 space-y-6">
         <section className="card-p flex flex-wrap items-center justify-between gap-3">
           <div>

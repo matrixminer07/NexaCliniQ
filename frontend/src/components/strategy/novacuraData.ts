@@ -234,7 +234,7 @@ export const marketBubbles: MarketBubble[] = [
   { name: 'Exscientia', maturity: 7.4, aiIntegration: 8.9, marketCap: 1200, keyDrug: 'EXS-21546', aiApproach: 'precision design AI', area: 'Oncology' },
   { name: 'Relay Therapeutics', maturity: 8.0, aiIntegration: 7.8, marketCap: 1800, keyDrug: 'RLY-2608', aiApproach: 'structural dynamics AI', area: 'Oncology' },
   { name: 'AbSci', maturity: 5.8, aiIntegration: 8.6, marketCap: 500, keyDrug: 'ABS-101', aiApproach: 'antibody foundation model', area: 'Platform' },
-  { name: 'NexaClinIQ', maturity: 6.2, aiIntegration: 9.6, marketCap: 500, keyDrug: 'NC-201', aiApproach: 'multi-modal oncology AI', area: 'Oncology' },
+  { name: 'NexaCliniQ', maturity: 6.2, aiIntegration: 9.6, marketCap: 500, keyDrug: 'NC-201', aiApproach: 'multi-modal oncology AI', area: 'Oncology' },
 ]
 
 export const marketAreaColors: Record<MarketBubble['area'], string> = {

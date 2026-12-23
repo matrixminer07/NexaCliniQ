@@ -1,15 +1,55 @@
-import { io, Socket } from 'socket.io-client'
-import { useEffect } from 'react'
+import { io, type Socket } from 'socket.io-client'
+import { useEffect, useState } from 'react'
+import { readAppConfig } from '@/adapters'
 import { useAppStore } from '@/store'
 import type { FeatureSet, PredictionResponse } from '@/types'
 
-let socket: Socket | null = null
+export type SocketConnectionStatus = 'disabled' | 'connecting' | 'connected' | 'disconnected'
 
-function getSocket(): Socket {
-  if (!socket) {
-    socket = io('/', { path: '/socket.io', transports: ['websocket'] })
+const config = readAppConfig()
+let sharedSocket: Socket | null = null
+let connectionStatus: SocketConnectionStatus = config.socketUrl ? 'disconnected' : 'disabled'
+const statusListeners = new Set<(status: SocketConnectionStatus) => void>()
+
+function notifyStatus(next: SocketConnectionStatus): void {
+  connectionStatus = next
+  for (const listener of statusListeners) {
+    listener(next)
   }
-  return socket
+}
+
+export function getSharedSocket(): Socket | null {
+  if (!config.socketUrl) {
+    return null
+  }
+  if (!sharedSocket) {
+    notifyStatus('connecting')
+    sharedSocket = io(config.socketUrl, {
+      path: '/socket.io',
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 8,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 8000,
+    })
+    sharedSocket.on('connect', () => notifyStatus('connected'))
+    sharedSocket.on('disconnect', () => notifyStatus('disconnected'))
+    sharedSocket.on('connect_error', () => notifyStatus('disconnected'))
+  }
+  return sharedSocket
+}
+
+export function useSocketStatus(): SocketConnectionStatus {
+  const [status, setStatus] = useState<SocketConnectionStatus>(connectionStatus)
+
+  useEffect(() => {
+    statusListeners.add(setStatus)
+    setStatus(connectionStatus)
+    return () => {
+      statusListeners.delete(setStatus)
+    }
+  }, [])
+
+  return status
 }
 
 export function useSocketPrediction(enabled: boolean): void {
@@ -17,7 +57,8 @@ export function useSocketPrediction(enabled: boolean): void {
 
   useEffect(() => {
     if (!enabled) return
-    const ws = getSocket()
+    const ws = getSharedSocket()
+    if (!ws) return
     const onResult = (payload: PredictionResponse) => setPrediction(payload)
     ws.on('prediction_result', onResult)
     return () => {
@@ -27,19 +68,21 @@ export function useSocketPrediction(enabled: boolean): void {
 }
 
 export function emitRealtimePrediction(features: FeatureSet): void {
-  getSocket().emit('predict_realtime', features)
+  getSharedSocket()?.emit('predict_realtime', features)
 }
 
-export function useSocketLiveStats(): void {
+export function useSocketLiveStats(): SocketConnectionStatus {
   const setLiveMetrics = useAppStore((s) => s.setLiveMetrics)
+  const status = useSocketStatus()
 
   useEffect(() => {
-    const ws = getSocket()
+    const ws = getSharedSocket()
+    if (!ws) return
     const onStats = (payload: { total_predictions?: number; pass_rate?: number; years_saved?: number }) => {
       setLiveMetrics({
-        totalAnalysed: payload.total_predictions ?? 847,
-        passRate: payload.pass_rate ?? 31,
-        yearsSaved: payload.years_saved ?? 3.4,
+        totalAnalysed: typeof payload.total_predictions === 'number' ? payload.total_predictions : null,
+        passRate: typeof payload.pass_rate === 'number' ? payload.pass_rate : null,
+        yearsSaved: typeof payload.years_saved === 'number' ? payload.years_saved : null,
       })
     }
     ws.on('stats_update', onStats)
@@ -47,4 +90,6 @@ export function useSocketLiveStats(): void {
       ws.off('stats_update', onStats)
     }
   }, [setLiveMetrics])
+
+  return status
 }

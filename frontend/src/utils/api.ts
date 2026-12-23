@@ -1,60 +1,37 @@
-function normalizeApiBase(raw: string | undefined): string {
-  const fallback = 'http://127.0.0.1:5000'
-  if (!raw) return fallback
-  const trimmed = raw.replace(/\/$/, '')
-  return trimmed.includes('localhost') ? trimmed.replace('localhost', '127.0.0.1') : trimmed
+import { sharedApiClient } from '@/lib/safeApi'
+import type { HttpMethod } from '@/adapters'
+
+type ApiRequestOptions = {
+  method?: HttpMethod
+  body?: unknown
+  headers?: Record<string, string>
+  signal?: AbortSignal
+  requestKey?: string
+  timeoutMs?: number
 }
 
-const API_BASE_URL = normalizeApiBase(import.meta.env.VITE_API_URL as string | undefined);
+export const apiRequest = async <T = unknown>(endpoint: string, options: ApiRequestOptions = {}): Promise<T> => {
+  return sharedApiClient.request<T>({
+    method: options.method ?? 'GET',
+    path: endpoint,
+    body: options.body,
+    headers: options.headers,
+    signal: options.signal,
+    requestKey: options.requestKey,
+    timeoutMs: options.timeoutMs,
+    unwrapDataEnvelope: false,
+  })
+}
 
-type ApiRequestOptions = Omit<RequestInit, 'body'> & {
-  body?: unknown;
-};
-
-export const apiRequest = async (endpoint: string, options: ApiRequestOptions = {}) => {
-  const url = `${API_BASE_URL}${endpoint}`;
-  const { body, ...restOptions } = options;
-  
-  const defaultOptions: RequestInit = {
-    method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    ...restOptions,
-  };
-
-  // If body is provided, ensure it's stringified
-  if (body !== undefined) {
-    defaultOptions.body =
-      typeof body === 'string' || body instanceof FormData
-        ? body
-        : JSON.stringify(body);
-  }
-
-  try {
-    const response = await fetch(url, defaultOptions);
-    
-    if (!response.ok) {
-      throw new Error(`API request failed: ${response.status} ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    return data;
-  } catch (error) {
-    console.error('API Request Error:', error);
-    throw error;
-  }
-};
-
-export const apiPost = async (endpoint: string, data: unknown) => {
-  return apiRequest(endpoint, {
+export const apiPost = async <T = unknown>(endpoint: string, data: unknown): Promise<T> => {
+  return apiRequest<T>(endpoint, {
     method: 'POST',
     body: data,
-  });
-};
+  })
+}
 
-export const apiGet = async (endpoint: string) => {
-  return apiRequest(endpoint, {
+export const apiGet = async <T = unknown>(endpoint: string): Promise<T> => {
+  return apiRequest<T>(endpoint, {
     method: 'GET',
-  });
-};
+  })
+}
