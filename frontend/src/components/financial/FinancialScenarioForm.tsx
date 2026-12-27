@@ -30,6 +30,8 @@ interface Props {
   onNewProjectNameChange: (value: string) => void
   onCreateProject: () => void
   creatingProject: boolean
+  onArchiveProject: () => void
+  archivingProject: boolean
   activeScenarioId: string | null
   activeScenarioStatus: 'active' | 'archived' | null
   expectedRevisionNum: number | null
@@ -67,6 +69,8 @@ export function FinancialScenarioForm(props: Props) {
     onNewProjectNameChange,
     onCreateProject,
     creatingProject,
+    onArchiveProject,
+    archivingProject,
     activeScenarioId,
     activeScenarioStatus,
     expectedRevisionNum,
@@ -94,6 +98,12 @@ export function FinancialScenarioForm(props: Props) {
     onReloadLatest,
     onApplyReferenceExample,
   } = props
+
+  const [confirmArchiveProject, setConfirmArchiveProject] = React.useState(false)
+
+  React.useEffect(() => {
+    setConfirmArchiveProject(false)
+  }, [selectedProjectId])
 
   const isArchived = activeScenarioStatus === 'archived'
   const currentCurrency = method === 'simple_annual_npv' ? simpleFields.currency : legacyFields.currency
@@ -128,23 +138,59 @@ export function FinancialScenarioForm(props: Props) {
           <label htmlFor="fp-project" className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-300">
             Project
           </label>
-          <select
-            id="fp-project"
-            value={selectedProjectId}
-            onChange={(e) => onSelectProject(e.target.value)}
-            disabled={disabled || projects.length === 0}
-            className="h-9 w-full rounded-lg border border-white/15 bg-slate-950 px-3 text-sm text-white focus:border-blue-400 focus:outline-none"
-          >
-            {projects.length === 0 ? (
-              <option value="">No active projects yet</option>
-            ) : (
-              projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))
-            )}
-          </select>
+          <div className="flex items-center gap-2">
+            <select
+              id="fp-project"
+              value={selectedProjectId}
+              onChange={(e) => onSelectProject(e.target.value)}
+              disabled={disabled || projects.length === 0 || archivingProject}
+              className="h-9 w-full rounded-lg border border-white/15 bg-slate-950 px-3 text-sm text-white focus:border-blue-400 focus:outline-none"
+            >
+              {projects.length === 0 ? (
+                <option value="">No active projects yet</option>
+              ) : (
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
+            </select>
+            {selectedProjectId && !confirmArchiveProject ? (
+              <button
+                type="button"
+                onClick={() => setConfirmArchiveProject(true)}
+                disabled={disabled || archivingProject || saving}
+                className="h-9 shrink-0 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                Archive
+              </button>
+            ) : null}
+            {selectedProjectId && confirmArchiveProject ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmArchiveProject(false)
+                    onArchiveProject()
+                  }}
+                  disabled={disabled || archivingProject}
+                  aria-busy={archivingProject}
+                  className="h-9 rounded-lg border border-red-400/50 bg-red-500/20 px-2.5 text-xs font-semibold text-red-100 hover:bg-red-500/30 disabled:opacity-50"
+                >
+                  {archivingProject ? 'Archiving...' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmArchiveProject(false)}
+                  disabled={archivingProject}
+                  className="h-9 rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs text-slate-300 hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div>

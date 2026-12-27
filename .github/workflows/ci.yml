@@ -42,15 +42,13 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - name: Install dependencies
+          node-version: "22"
+          cache: "npm"
+      - name: Install workspace dependencies
         run: npm ci
       - name: Lint
         run: npm run lint
@@ -58,3 +56,6 @@ jobs:
         run: npm run typecheck
       - name: Build
         run: npm run build
+      - name: Run unit and verification tests
+        run: npm test && npm test --workspace=node-backend
+

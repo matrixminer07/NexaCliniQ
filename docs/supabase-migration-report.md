@@ -73,31 +73,15 @@ GROUP BY b.id;
 | `report_metadata` | Soft-archive via `status = 'archived'` | Owner may delete metadata row; delete physical object from private `reports` bucket separately |
 | `audit_events` | N/A | Strictly append-only (`BEFORE UPDATE OR DELETE` trigger blocks all mutations) |
 
-## 6. Exact Staging Commands (DO NOT run against production)
+## 6. Automated GitHub Actions Migration Workflow (Browser-Only — No Local CLI Required)
 
-```bash
-# 1. Verify local Supabase stack (requires Docker + Supabase CLI installed)
-supabase start
+Because local software installation is not required, `.github/workflows/supabase-migrations.yml` automates Supabase migrations safely via the official Supabase CLI:
 
-# 2. Reset local DB cleanly and apply versioned migrations + seed.sql fixtures
-supabase db reset
-
-# 3. Run RLS, RBAC, constraint, immutability, view, RPC & storage verification suite
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" \
-  -v ON_ERROR_STOP=1 \
-  -f supabase/tests/rls_and_constraints.sql
-
-# 4. Regenerate TypeScript types from the migrated local schema and compare diff
-supabase gen types typescript --local --schema public > frontend/src/types/supabase.generated.ts
-diff -u frontend/src/types/supabase.ts frontend/src/types/supabase.generated.ts
-
-# 5. Link ONLY to your STAGING project ref (never production) and inspect dry-run push
-supabase link --project-ref "$SUPABASE_STAGING_PROJECT_REF"
-supabase db push --dry-run
-
-# 6. After reviewing dry-run SQL output, apply migrations to STAGING ONLY
-supabase db push
-```
+- **Manual trigger only (`workflow_dispatch`)** — never runs on pull requests or automatic pushes.
+- **Defaults to `dry-run`** — previews pending migrations via `supabase db push --dry-run` and runs a read-only schema audit without modifying the database.
+- **Main-branch and explicit confirmation guard for `apply`** — requires `refs/heads/main` and exact input `confirm_apply: APPLY_PRODUCTION_MIGRATIONS`.
+- **No destructive operations** — never runs `supabase db reset`, `--include-seed`, `seed.sql`, or `rollback.sql`.
+- **Automated read-only post-verification** — verifies 15 `public` tables, 19 total tables, 19 RLS-enabled tables, 0 `anon` privileges, 4 `security_invoker` views, 9 core RPCs, `on_auth_user_created` trigger, and the private `reports` bucket (`public = false`) via Supabase Management API `/database/query/read-only`.
 
 ## 7. Rollback Instructions
 
@@ -116,9 +100,11 @@ supabase db push
 
 | Setting / Env Var | Where Configured | Purpose |
 |---|---|---|
-| `VITE_SUPABASE_URL` | Frontend env | Staging/local Supabase project HTTPS URL |
-| `VITE_SUPABASE_ANON_KEY` | Frontend env | Public anon key (enforces RLS; zero privileged bypass) |
+| `VITE_SUPABASE_URL` | Vercel Environment Variables | Supabase project HTTPS URL |
+| `VITE_SUPABASE_ANON_KEY` | Vercel Environment Variables | Browser-safe publishable (`sb_publishable_*`) or anon key (enforces RLS) |
+| `VITE_SUPABASE_GOOGLE_ENABLED` | Vercel Environment Variables (optional, default `false`) | Set `true` only after configuring Google OAuth in Supabase Auth |
+| `SUPABASE_ACCESS_TOKEN` | GitHub Actions Secrets | Personal Access Token for official Supabase CLI & read-only schema verification |
+| `SUPABASE_PROJECT_REF` | GitHub Actions Secrets | Target Supabase project reference ID |
+| `SUPABASE_DB_PASSWORD` | GitHub Actions Secrets | Target Supabase PostgreSQL password for `supabase link` / `supabase db push` |
 | `SUPABASE_SERVICE_ROLE_KEY` | Trusted server / Edge Functions only (**never `VITE_`**) | Executes `assign_user_role`, `record_verified_run`, `log_audit_event`, and legacy quarantine jobs |
-| `SUPABASE_STAGING_PROJECT_REF` | Local CLI / CI staging env | Staging target project ID for `supabase link` |
-| `STAGING_DB_URL` | Local CLI / CI staging env | Direct Postgres URI for `psql` test suite and `pg_dump` backups |
 | `SUPABASE_AUTH_GOOGLE_CLIENT_ID` / `SUPABASE_AUTH_GOOGLE_SECRET` | Supabase Dashboard Auth provider settings | Optional Google OAuth SSO consolidated into Supabase Auth |

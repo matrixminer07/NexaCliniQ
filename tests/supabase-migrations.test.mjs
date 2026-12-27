@@ -260,3 +260,25 @@ test('migrations avoid PostgreSQL runtime traps and verify_schema.sql is strictl
   assert.match(verifySql, /storage\.buckets/)
 })
 
+test('GitHub Actions Supabase migration workflow enforces manual dispatch, dry-run default, main-only apply, and read-only verification', () => {
+  const wf = read('.github/workflows/supabase-migrations.yml')
+  assert.match(wf, /workflow_dispatch:/)
+  assert.doesNotMatch(wf, /^\s*pull_request:/m, 'migration workflow must never run on pull_request')
+  assert.doesNotMatch(wf, /^\s*push:/m, 'migration workflow must never auto-run on push')
+  assert.match(wf, /default:\s*"dry-run"/)
+  assert.match(wf, /APPLY_PRODUCTION_MIGRATIONS/)
+  assert.match(wf, /refs\/heads\/main/)
+  assert.match(wf, /supabase\/setup-cli@/)
+  assert.match(wf, /secrets\.SUPABASE_ACCESS_TOKEN/)
+  assert.match(wf, /secrets\.SUPABASE_PROJECT_REF/)
+  assert.match(wf, /secrets\.SUPABASE_DB_PASSWORD/)
+  assert.match(wf, /supabase db push --dry-run/)
+  assert.match(wf, /supabase db push --yes/)
+  assert.match(wf, /\/database\/query\/read-only/)
+  assert.doesNotMatch(wf, /supabase db reset/i, 'workflow must never reset the database')
+  assert.doesNotMatch(wf, /--include-seed/i, 'workflow must never run seed.sql in production')
+  assert.doesNotMatch(wf, /-f\s+supabase\/(?:seed|rollback)\.sql/i, 'workflow must never execute seed.sql or rollback.sql')
+  assert.doesNotMatch(wf, /echo\s+[^\n]*(?:\$\{?SUPABASE_(?:ACCESS_TOKEN|DB_PASSWORD)|\$\{\{\s*secrets\.)/i, 'workflow must never print secret values')
+})
+
+

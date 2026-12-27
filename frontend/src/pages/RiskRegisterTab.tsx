@@ -72,6 +72,7 @@ export function RiskRegisterTab() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
@@ -211,8 +212,10 @@ export function RiskRegisterTab() {
   }
 
   const handleDelete = async (id: string) => {
+    if (deletingId) return
     setActionError(null)
     setActionSuccess(null)
+    setDeletingId(id)
     try {
       await adapter.deleteRisk(id)
       setActionSuccess('Risk item removed.')
@@ -220,6 +223,8 @@ export function RiskRegisterTab() {
       await load()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to delete risk item.'))
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -522,10 +527,11 @@ export function RiskRegisterTab() {
                     </button>
                     <button
                       type="button"
-                      className="btn-ghost text-xs text-red-300"
+                      className="btn-ghost text-xs text-red-300 disabled:opacity-50"
+                      disabled={deletingId === risk.id}
                       onClick={() => void handleDelete(risk.id)}
                     >
-                      Delete
+                      {deletingId === risk.id ? 'Deleting...' : 'Delete'}
                     </button>
                   </div>
                   {expanded === risk.id ? (

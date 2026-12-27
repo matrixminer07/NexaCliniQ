@@ -49,6 +49,7 @@ export function CompareTab() {
 
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const [savedState, setSavedState] = useState<LoadState<CompoundComparisonRecord[]>>(() =>
@@ -131,14 +132,18 @@ export function CompareTab() {
   }
 
   const handleDelete = async (id: string) => {
+    if (deletingId) return
     setActionError(null)
     setActionSuccess(null)
+    setDeletingId(id)
     try {
       await adapter.deleteComparison(id)
       setActionSuccess('Saved comparison deleted.')
       await loadSaved()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to delete comparison.'))
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -293,8 +298,13 @@ export function CompareTab() {
                   <button type="button" className="btn-ghost text-xs" onClick={() => handleLoadIntoSliders(row)}>
                     Load
                   </button>
-                  <button type="button" className="btn-ghost text-xs text-red-300" onClick={() => void handleDelete(row.id)}>
-                    Delete
+                  <button
+                    type="button"
+                    className="btn-ghost text-xs text-red-300 disabled:opacity-50"
+                    disabled={deletingId === row.id}
+                    onClick={() => void handleDelete(row.id)}
+                  >
+                    {deletingId === row.id ? 'Deleting...' : 'Delete'}
                   </button>
                 </div>
               </article>

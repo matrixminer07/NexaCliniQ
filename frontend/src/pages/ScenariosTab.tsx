@@ -18,10 +18,12 @@ import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
 export function ScenariosTab() {
   const navigate = useNavigate()
   const setCurrentTab = useAppStore((s) => s.setCurrentTab)
+  const setPendingOpenScenarioId = useAppStore((s) => s.setPendingOpenScenarioId)
   const adapter = useMemo(() => createFinancialPlanningAdapter(supabase), [])
   const [state, setState] = useState<LoadState<FinancialRevisionRecord[]>>(() =>
     createInitialLoadState<FinancialRevisionRecord[]>()
   )
+  const [archivingId, setArchivingId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const latestRef = useRef<{ data: FinancialRevisionRecord[]; updatedAt: number } | null>(null)
@@ -74,15 +76,24 @@ export function ScenariosTab() {
     void load()
   }, [load])
 
+  const onOpenScenario = (scenarioId: string) => {
+    setPendingOpenScenarioId(scenarioId)
+    setCurrentTab('financial-planning')
+  }
+
   const onArchive = async (scenarioId: string, name: string) => {
+    if (archivingId) return
     setActionError(null)
     setActionSuccess(null)
+    setArchivingId(scenarioId)
     try {
       await adapter.archiveScenario(scenarioId)
       setActionSuccess(`Archived "${name}". Its immutable revision history remains preserved.`)
       await load()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to archive scenario.'))
+    } finally {
+      setArchivingId(null)
     }
   }
 
@@ -165,15 +176,20 @@ export function ScenariosTab() {
               Updated {scenario.created_at.slice(0, 10)} (UTC)
             </div>
             <div className="pt-2 flex items-center gap-2">
-              <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('financial-planning')}>
+              <button
+                type="button"
+                className="btn-ghost text-xs"
+                onClick={() => onOpenScenario(scenario.scenario_id)}
+              >
                 Open
               </button>
               <button
                 type="button"
-                className="btn-ghost text-xs text-amber-200"
+                className="btn-ghost text-xs text-amber-200 disabled:opacity-50"
+                disabled={archivingId === scenario.scenario_id}
                 onClick={() => void onArchive(scenario.scenario_id, scenario.scenario_name)}
               >
-                Archive
+                {archivingId === scenario.scenario_id ? 'Archiving...' : 'Archive'}
               </button>
             </div>
           </article>

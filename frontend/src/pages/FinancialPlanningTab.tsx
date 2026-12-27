@@ -30,6 +30,7 @@ import {
 } from '@/components/financial/FinancialScenarioForm'
 import { useAuth } from '@/contexts/AuthContext'
 import { supabase } from '@/lib/supabaseClient'
+import { useAppStore } from '@/store'
 
 const PAGE_SIZE = 10
 
@@ -171,6 +172,8 @@ function sanitizeFilenameSegment(value: string): string {
 
 export function FinancialPlanningTab() {
   const { configured, isAuthenticated, user, missingConfigKeys } = useAuth()
+  const pendingOpenScenarioId = useAppStore((s) => s.pendingOpenScenarioId)
+  const setPendingOpenScenarioId = useAppStore((s) => s.setPendingOpenScenarioId)
   const adapter = useMemo(() => createFinancialPlanningAdapter(supabase), [])
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -189,9 +192,10 @@ export function FinancialPlanningTab() {
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  // Project creation state
+  // Project creation / archiving state
   const [newProjectName, setNewProjectName] = useState('')
   const [creatingProject, setCreatingProject] = useState(false)
+  const [archivingProject, setArchivingProject] = useState(false)
   const pendingProjectKeyRef = useRef<string | null>(null)
 
   // Scenario editor state
@@ -381,6 +385,33 @@ export function FinancialPlanningTab() {
     [clearPendingSaveKey, loadScenarioMeta, resetSaveMessages]
   )
 
+  useEffect(() => {
+    if (!pendingOpenScenarioId || !configured || !isAuthenticated) return
+    const targetId = pendingOpenScenarioId
+    setPendingOpenScenarioId(null)
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await adapter.listRevisions({
+          scenarioId: targetId,
+          status: 'all',
+          page: 1,
+          pageSize: 1,
+        })
+        if (!cancelled && res.items[0]) {
+          await openRevision(res.items[0])
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(formatErrorMessage(err, 'Unable to open selected scenario.'))
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [adapter, configured, isAuthenticated, openRevision, pendingOpenScenarioId, setPendingOpenScenarioId])
+
   function handleStartNewScenario() {
     resetSaveMessages()
     clearPendingSaveKey()
@@ -437,6 +468,30 @@ export function FinancialPlanningTab() {
       setFormError(formatErrorMessage(err, 'Failed to create project.'))
     } finally {
       setCreatingProject(false)
+      inFlightRef.current = false
+    }
+  }
+
+  async function handleArchiveProject() {
+    if (!selectedProjectId || inFlightRef.current) return
+    const targetProject = projects.find((p) => p.id === selectedProjectId)
+    inFlightRef.current = true
+    setArchivingProject(true)
+    setFormError(null)
+    setSaveSuccess(null)
+    try {
+      await adapter.archiveProject(selectedProjectId)
+      if (selectedRevision?.project_id === selectedProjectId) {
+        setActiveScenarioStatus('archived')
+      }
+      await refreshWorkspace({ targetPage: 1 })
+      setSaveSuccess(
+        `Project "${targetProject?.name ?? 'Selected project'}" archived. Existing revisions remain preserved as read-only records.`
+      )
+    } catch (err) {
+      setFormError(formatErrorMessage(err, 'Failed to archive project.'))
+    } finally {
+      setArchivingProject(false)
       inFlightRef.current = false
     }
   }
@@ -899,6 +954,8 @@ export function FinancialPlanningTab() {
         }}
         onCreateProject={() => void handleCreateProject()}
         creatingProject={creatingProject}
+        onArchiveProject={() => void handleArchiveProject()}
+        archivingProject={archivingProject}
         activeScenarioId={activeScenarioId}
         activeScenarioStatus={activeScenarioStatus}
         expectedRevisionNum={expectedRevisionNum}

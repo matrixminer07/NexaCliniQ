@@ -23,8 +23,12 @@ This configuration separates **required browser-safe variables** for basic Supab
 ## 3. Supabase Free Tier Notes (Initial Testing)
 
 - **Built-in email service**: Works out of the box for signup verification and password resets with zero `RESEND_API_KEY` or `SENDGRID_API_KEY` needed. Free Tier enforces low hourly email rate limits (fine for initial testing; configure custom SMTP in Supabase Auth later for production traffic).
-- **Redirect URLs**: Add your Vercel deployment URLs (and local dev URL if testing locally) under **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs**:
-  - `https://<your-vercel-domain>/auth/callback`
-  - `https://<your-vercel-domain>/auth/reset-password`
+- **Site URL & Redirect URLs**: Configure under **Supabase Dashboard → Authentication → URL Configuration**:
+  - **Site URL**: `https://nexa-clini-q.vercel.app`
+  - **Redirect URLs**:
+    - `https://nexa-clini-q.vercel.app/auth/callback`
+    - `https://nexa-clini-q.vercel.app/auth/reset-password`
 - **No Node backend required on Vercel**: Leave `VITE_NODE_API_URL`, `VITE_SOCKET_URL`, `RESEND_API_KEY`, `SENDGRID_API_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` unset on Vercel when testing basic auth and all Supabase-backed workspace modules.
+- **Automated Supabase Migrations (Browser-Only via GitHub Actions)**: Add `SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REF`, and `SUPABASE_DB_PASSWORD` under **GitHub Repository → Settings → Secrets and variables → Actions**, then run **Actions → Supabase Migrations** on `main` first with `operation: dry-run` and then with `operation: apply` and `confirm_apply: APPLY_PRODUCTION_MIGRATIONS`.
 - **Existing deployment files preserved**: `vercel.json`, all migrations (`supabase/migrations/*`), and RLS policies remain unchanged.
+

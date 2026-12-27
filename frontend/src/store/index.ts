@@ -35,6 +35,8 @@ interface AppState {
   passRate: number | null
   yearsSaved: number | null
   setLiveMetrics: (values: { totalAnalysed: number | null; passRate: number | null; yearsSaved: number | null }) => void
+  pendingOpenScenarioId: string | null
+  setPendingOpenScenarioId: (scenarioId: string | null) => void
   resetPrivateState: () => void
 }
 
@@ -64,6 +66,8 @@ export const useAppStore = create<AppState>((set) => ({
   passRate: null,
   yearsSaved: null,
   setLiveMetrics: (values) => set(values),
+  pendingOpenScenarioId: null,
+  setPendingOpenScenarioId: (scenarioId) => set({ pendingOpenScenarioId: scenarioId }),
   resetPrivateState: () =>
     set({
       currentTab: 'compare',
@@ -78,5 +82,6 @@ export const useAppStore = create<AppState>((set) => ({
       totalAnalysed: null,
       passRate: null,
       yearsSaved: null,
+      pendingOpenScenarioId: null,
     }),
 }))

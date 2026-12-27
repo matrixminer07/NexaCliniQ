@@ -62,7 +62,12 @@ test('Workspace planning and records tabs use Supabase adapters instead of Expre
   const scenariosSrc = read('frontend/src/pages/ScenariosTab.tsx')
   assert.match(scenariosSrc, /listRevisions/)
   assert.match(scenariosSrc, /archiveScenario/)
+  assert.match(scenariosSrc, /setPendingOpenScenarioId/)
   assert.doesNotMatch(scenariosSrc, /api\.scenarios\(/)
+
+  const financialTabSrc = read('frontend/src/pages/FinancialPlanningTab.tsx')
+  assert.match(financialTabSrc, /archiveProject/)
+  assert.match(financialTabSrc, /pendingOpenScenarioId/)
 })
 
 test('CSV export neutralizes formula injection prefixes', () => {

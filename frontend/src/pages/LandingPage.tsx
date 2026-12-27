@@ -341,9 +341,13 @@ export function LandingPage() {
     return strategies.filter((option) => inferStrategyType(option) === strategyFilter)
   }, [strategies, strategyFilter])
 
+  const [contactSubmitting, setContactSubmitting] = useState(false)
+
   async function onContactSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
+    if (contactSubmitting) return
+    const formEl = event.currentTarget
+    const form = new FormData(formEl)
     const email = String(form.get('email') || '').trim()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       setContactStatus('Enter a valid email address.')
@@ -357,6 +361,8 @@ export function LandingPage() {
       requestType: 'newsletter' as const,
     }
 
+    setContactSubmitting(true)
+    setContactStatus('')
     try {
       const res = await api.nexusContact(payload)
       if (res.emailDelivery === 'provider_accepted' || res.providerAccepted) {
@@ -368,9 +374,15 @@ export function LandingPage() {
       } else {
         setContactStatus(res.message || 'Request stored.')
       }
-      event.currentTarget.reset()
-    } catch {
-      setContactStatus('Unable to submit right now. Please try again.')
+      formEl.reset()
+    } catch (error) {
+      setContactStatus(
+        error instanceof Error && error.message.trim()
+          ? error.message
+          : 'Unable to submit right now. Please try again.'
+      )
+    } finally {
+      setContactSubmitting(false)
     }
   }
 
@@ -874,8 +886,13 @@ export function LandingPage() {
           <p className="mt-3 text-[#8ba8c4]">Get curated intelligence on AI-driven drug development and market inflection points.</p>
           <form onSubmit={onContactSubmit} className="mt-8 flex flex-col sm:flex-row gap-3 max-w-xl mx-auto">
             <input name="email" type="email" placeholder="Email address" className="pn-input flex-1" required />
-            <button type="submit" className="rounded-full bg-[#1a6bb5] py-3 px-8 font-semibold hover:bg-[#00c2ff] hover:text-[#0a0f1e] transition-colors">
-              Subscribe
+            <button
+              type="submit"
+              disabled={contactSubmitting}
+              aria-busy={contactSubmitting}
+              className="rounded-full bg-[#1a6bb5] py-3 px-8 font-semibold hover:bg-[#00c2ff] hover:text-[#0a0f1e] transition-colors disabled:opacity-60"
+            >
+              {contactSubmitting ? 'Submitting...' : 'Subscribe'}
             </button>
           </form>
           {contactStatus && <p className="mt-4 text-sm text-[#00c2ff]">{contactStatus}</p>}

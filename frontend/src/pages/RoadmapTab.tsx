@@ -58,6 +58,7 @@ export function RoadmapTab() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const latestRef = useRef<{ data: RoadmapMilestoneRecord[]; updatedAt: number } | null>(null)
@@ -200,14 +201,18 @@ export function RoadmapTab() {
   }
 
   const handleDelete = async (id: string) => {
+    if (deletingId) return
     setActionError(null)
     setActionSuccess(null)
+    setDeletingId(id)
     try {
       await adapter.deleteMilestone(id)
       setActionSuccess('Milestone removed.')
       await load()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to delete milestone.'))
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -457,10 +462,11 @@ export function RoadmapTab() {
                       </button>
                       <button
                         type="button"
-                        className="btn-ghost text-xs text-red-300"
+                        className="btn-ghost text-xs text-red-300 disabled:opacity-50"
+                        disabled={deletingId === milestone.id}
                         onClick={() => void handleDelete(milestone.id)}
                       >
-                        Delete
+                        {deletingId === milestone.id ? 'Deleting...' : 'Delete'}
                       </button>
                     </div>
                   </div>

@@ -69,6 +69,7 @@ function buildCallbackUrl(path: string, returnTo?: string): string {
   const safePath = path.startsWith('/') ? path : `/${path}`
   if (!returnTo) return `${origin}${safePath}`
   const safeNext = sanitizeReturnTo(returnTo, '/app')
+  if (safeNext === '/app') return `${origin}${safePath}`
   const url = new URL(`${origin}${safePath}`)
   url.searchParams.set('next', safeNext)
   return url.toString()
