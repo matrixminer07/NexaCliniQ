@@ -117,31 +117,39 @@ jobs:
         with:
           version: "3.8.0"
 
-      - name: Link Supabase project (non-interactive)
+      - name: Select the Supabase IPv4 session pooler
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_POOLER_HOST: ${{ secrets.SUPABASE_POOLER_HOST }}
         run: |
           set -euo pipefail
           supabase --version
-          supabase link --project-ref "${SUPABASE_PROJECT_REF}"
+          if [[ ! "$SUPABASE_PROJECT_REF" =~ ^[a-z]{20}$ ]]; then
+            echo "::error::Check the project reference. It must contain only the project ID."
+            exit 1
+          fi
+          if [[ ! "$SUPABASE_POOLER_HOST" =~ ^[a-z0-9][a-z0-9-]*\.pooler\.supabase\.com$ ]]; then
+            echo "::error::Set SUPABASE_POOLER_HOST to the hostname alone from Connect > Session pooler. Omit username, password, port, and path."
+            exit 1
+          fi
+          # The hosted Supabase CLI profile pins its bundled CA for pooler hosts by default.
+          # Keep the raw password in the database steps' environment, outside the URL.
+          printf 'SESSION_DB_URL=postgresql://postgres.%s@%s:5432/postgres\n' "$SUPABASE_PROJECT_REF" "$SUPABASE_POOLER_HOST" >> "$GITHUB_ENV"
+          echo "Using the shared Supabase session pooler on port 5432."
 
       - name: Inspect remote migration history (read-only)
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase migration list --remote
+          supabase migration list --remote="$SESSION_DB_URL"
 
       - name: Run Supabase migration dry-run preview
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase db push --dry-run --remote --skip-vault
+          supabase db push --dry-run --remote="$SESSION_DB_URL" --skip-vault
 
       - name: Apply Supabase migrations (main branch + explicit confirmation only)
         if: >-
@@ -149,12 +157,11 @@ jobs:
           github.ref == 'refs/heads/main' &&
           inputs.confirm_apply == 'APPLY_PRODUCTION_MIGRATIONS'
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase db push --yes --remote --skip-vault
-          supabase migration list --remote
+          supabase db push --yes --remote="$SESSION_DB_URL" --skip-vault
+          supabase migration list --remote="$SESSION_DB_URL"
 
       - name: Run read-only schema and security verification
         env:
