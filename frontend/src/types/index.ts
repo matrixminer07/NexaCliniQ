@@ -16,6 +16,7 @@ export type TabKey =
   | 'history'
   | 'scenarios'
   | 'financial'
+  | 'financial-planning'
 
 export type TherapeuticArea = 'oncology' | 'cns' | 'rare' | 'cardiology' | 'infectious' | 'metabolic'
 

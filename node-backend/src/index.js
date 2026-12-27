@@ -9,10 +9,16 @@ dotenv.config()
 const PORT = Number(process.env.PORT || 3000)
 const HOST = '0.0.0.0'
 const DATABASE_URL = process.env.DATABASE_URL
+const IS_PRODUCTION = process.env.NODE_ENV === 'production'
 
-const jwtSecret = process.env.AUTH_JWT_SECRET || crypto.randomBytes(32).toString('hex')
-if (!process.env.AUTH_JWT_SECRET) {
-  console.warn('[AI Studio] AUTH_JWT_SECRET not set — using ephemeral in-memory secret for this session')
+const configuredJwtSecret = (process.env.AUTH_JWT_SECRET || '').trim()
+if (IS_PRODUCTION && configuredJwtSecret.length < 32) {
+  console.error('[NexaCliniQ] Fatal: AUTH_JWT_SECRET (min 32 chars) is required in production.')
+  process.exit(1)
+}
+const jwtSecret = configuredJwtSecret || crypto.randomBytes(32).toString('hex')
+if (!configuredJwtSecret) {
+  console.warn('[NexaCliniQ] Non-production mode: AUTH_JWT_SECRET not set — using ephemeral secret for local dev only.')
 }
 
 let db = {
@@ -59,22 +65,32 @@ async function startServer() {
       db = pool
       dbAvailable = true
     } catch (error) {
-      console.warn('[AI Studio] Database not connected — falling back to in-memory mode:', error.message)
+      if (IS_PRODUCTION) {
+        console.error('[NexaCliniQ] Fatal: database connection failed in production.')
+        process.exit(1)
+      }
+      console.warn('[NexaCliniQ] Non-production mode: database unavailable — using local in-memory fallback:', error.message)
     }
   } else {
-    console.warn('[AI Studio] DATABASE_URL not set — running in in-memory mode')
+    if (IS_PRODUCTION) {
+      console.error('[NexaCliniQ] Fatal: DATABASE_URL is required in production.')
+      process.exit(1)
+    }
+    console.warn('[NexaCliniQ] Non-production mode: DATABASE_URL not set — running in local in-memory mode')
   }
 
   const staticDir = path.resolve(__dirname, '../../frontend/dist')
   const app = createApp({
     query: db.query.bind(db),
     dbAvailable,
+    requireJwtSecret: IS_PRODUCTION,
+    isProduction: IS_PRODUCTION,
     jwtSecretOverride: jwtSecret,
     staticDir,
   })
 
   app.listen(PORT, HOST, () => {
-    const mode = dbAvailable ? 'DB available' : 'in-memory mode'
+    const mode = dbAvailable ? 'database' : 'local-in-memory'
     console.log(`NexaCliniQ server listening on http://${HOST}:${PORT} (${mode})`)
   })
 }

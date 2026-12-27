@@ -1,513 +1,544 @@
-import React, { useState, useEffect } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { CredentialResponse, GoogleLogin } from '@react-oauth/google'
-import { api } from '@/services/api'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import { sanitizeReturnTo } from '@/lib/safeRedirect'
 
-type TabType = 'login' | 'register'
+type AuthMode = 'login' | 'register' | 'forgot'
 
-interface FormState {
-  email: string
-  password: string
+type FieldErrors = {
   name?: string
+  email?: string
+  password?: string
   confirmPassword?: string
 }
 
-interface LoginResult {
-  token: string
-  user: {
-    id: string
-    email: string
-    name?: string
-    picture?: string
-    role?: 'admin' | 'researcher' | 'viewer'
-  }
-  mfa_required?: boolean
-  mfa_session_token?: string
-}
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const locationState = (location.state as { tab?: string; from?: { pathname?: string } } | null) ?? null
-  const redirectPath = locationState?.from?.pathname || '/app'
-  const { login, isAuthenticated, loading: authLoading } = useAuth()
-  const [activeTab, setActiveTab] = useState<TabType>('login')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [mfaSessionToken, setMfaSessionToken] = useState<string | null>(null)
-  const [mfaCode, setMfaCode] = useState('')
-  const [mfaEmail, setMfaEmail] = useState('')
-  const [googleLoginAvailable, setGoogleLoginAvailable] = useState(false)
-  const [formData, setFormData] = useState<FormState>({
-    email: '',
-    password: '',
-    name: '',
-    confirmPassword: '',
+  const [searchParams] = useSearchParams()
+  const locationState = (location.state as { tab?: string; from?: string | { pathname?: string } } | null) ?? null
+
+  const redirectPath = useMemo(() => {
+    const queryNext = searchParams.get('next')
+    if (queryNext) return sanitizeReturnTo(queryNext, '/app')
+    if (typeof locationState?.from === 'string') return sanitizeReturnTo(locationState.from, '/app')
+    if (locationState?.from && typeof locationState.from === 'object' && locationState.from.pathname) {
+      return sanitizeReturnTo(locationState.from.pathname, '/app')
+    }
+    return '/app'
+  }, [locationState, searchParams])
+
+  const {
+    isAuthenticated,
+    loading: authLoading,
+    configured,
+    missingConfigKeys,
+    googleEnabled,
+    signInWithPassword,
+    signUpWithPassword,
+    resendVerificationEmail,
+    signInWithGoogle,
+    requestPasswordReset,
+  } = useAuth()
+
+  const [mode, setMode] = useState<AuthMode>(() => {
+    if (searchParams.get('mode') === 'forgot') return 'forgot'
+    if (searchParams.get('mode') === 'register' || locationState?.tab === 'register') return 'register'
+    return 'login'
   })
 
-  const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? ''
-  const googleOAuthConfigured = Boolean(googleClientId) && !googleClientId.startsWith('your-google-client-id')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
 
-  // Redirect authenticated users away from login page.
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  const [formError, setFormError] = useState('')
+  const [infoMessage, setInfoMessage] = useState('')
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [resendBusy, setResendBusy] = useState(false)
+  const inFlightRef = useRef(false)
+
   useEffect(() => {
-    if (locationState?.tab === 'register') {
-      setActiveTab('register')
-    }
     if (!authLoading && isAuthenticated) {
       navigate(redirectPath, { replace: true })
     }
-  }, [authLoading, isAuthenticated, locationState, navigate, redirectPath])
+  }, [authLoading, isAuthenticated, navigate, redirectPath])
 
-  useEffect(() => {
-    let cancelled = false
+  function switchMode(nextMode: AuthMode) {
+    setMode(nextMode)
+    setFieldErrors({})
+    setFormError('')
+    setInfoMessage('')
+    if (nextMode !== 'login') {
+      setPendingVerificationEmail(null)
+    }
+  }
 
-    async function checkGoogleAvailability() {
-      if (!googleOAuthConfigured) {
-        if (!cancelled) setGoogleLoginAvailable(false)
+  function validateForm(): boolean {
+    const errors: FieldErrors = {}
+    const trimmedEmail = email.trim().toLowerCase()
+
+    if (!trimmedEmail) {
+      errors.email = 'Work email is required.'
+    } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      errors.email = 'Enter a valid email address.'
+    }
+
+    if (mode === 'register') {
+      if (!name.trim()) {
+        errors.name = 'Full name is required.'
+      } else if (name.trim().length > 120) {
+        errors.name = 'Full name must be 120 characters or fewer.'
+      }
+      if (!password) {
+        errors.password = 'Password is required.'
+      } else if (password.length < 8) {
+        errors.password = 'Password must be at least 8 characters long.'
+      }
+      if (password !== confirmPassword) {
+        errors.confirmPassword = 'Passwords do not match.'
+      }
+    }
+
+    if (mode === 'login' && !password) {
+      errors.password = 'Password is required.'
+    }
+
+    setFieldErrors(errors)
+    return Object.keys(errors).length === 0
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (inFlightRef.current || !configured) return
+    setFormError('')
+    setInfoMessage('')
+
+    if (!validateForm()) return
+
+    inFlightRef.current = true
+    setSubmitting(true)
+    const normalizedEmail = email.trim().toLowerCase()
+
+    try {
+      if (mode === 'login') {
+        const result = await signInWithPassword(normalizedEmail, password)
+        if (!result.ok) {
+          setFormError(result.message)
+          if (result.needsVerification) {
+            setPendingVerificationEmail(normalizedEmail)
+          }
+          return
+        }
+        navigate(redirectPath, { replace: true })
         return
       }
 
-      try {
-        const state = await api.getGoogleOAuthState()
-        if (!cancelled) setGoogleLoginAvailable(state.configured !== false && Boolean(state.state))
-      } catch {
-        if (!cancelled) setGoogleLoginAvailable(false)
-      }
-    }
-
-    void checkGoogleAvailability()
-
-    return () => {
-      cancelled = true
-    }
-  }, [googleOAuthConfigured])
-
-
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value } = e.target
-    setFormData((prev) => ({
-      ...prev,
-      [name]: value,
-    }))
-    setError('')
-  }
-
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setLoading(true)
-    setError('')
-
-    const normalizedEmail = formData.email.trim().toLowerCase()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-      setError('Please enter a valid email address.')
-      setLoading(false)
-      return
-    }
-
-    try {
-      const data = (await api.loginWithEmail(normalizedEmail, formData.password)) as LoginResult
-      if (data.mfa_required) {
-        setMfaSessionToken(data.mfa_session_token ?? null)
-        setMfaEmail(normalizedEmail)
-        setMfaCode('')
+      if (mode === 'register') {
+        const result = await signUpWithPassword({
+          name: name.trim(),
+          email: normalizedEmail,
+          password,
+          returnTo: redirectPath,
+        })
+        if (!result.ok) {
+          setFormError(result.message)
+          return
+        }
+        if (result.data?.requiresEmailVerification) {
+          setPendingVerificationEmail(normalizedEmail)
+          setInfoMessage(
+            `Account created. We sent a verification link to ${normalizedEmail}. Confirm your email before signing in.`
+          )
+          setPassword('')
+          setConfirmPassword('')
+          setMode('login')
+          return
+        }
+        navigate(redirectPath, { replace: true })
         return
       }
-      login(data.token, data.user)
-      navigate(redirectPath, { replace: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed. Please try again.')
+
+      const result = await requestPasswordReset(normalizedEmail)
+      if (!result.ok) {
+        setFormError(result.message)
+        return
+      }
+      setInfoMessage(
+        'If an account matches this email address, a password reset link has been sent. Check your inbox and spam folder.'
+      )
     } finally {
-      setLoading(false)
+      inFlightRef.current = false
+      setSubmitting(false)
     }
   }
 
-  const handleMfaVerify = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!mfaSessionToken) {
-      setError('MFA session expired. Please sign in again.')
-      return
-    }
-
-    setLoading(true)
-    setError('')
+  async function handleResendVerification() {
+    const targetEmail = (pendingVerificationEmail ?? email).trim().toLowerCase()
+    if (!EMAIL_PATTERN.test(targetEmail) || resendBusy || !configured) return
+    setResendBusy(true)
+    setFormError('')
+    setInfoMessage('')
     try {
-      const data = await api.verifyMfaLogin(mfaSessionToken, mfaCode)
-      login(data.token, data.user)
-      setMfaSessionToken(null)
-      setMfaCode('')
-      navigate(redirectPath, { replace: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid MFA code. Please try again.')
+      const result = await resendVerificationEmail(targetEmail, redirectPath)
+      if (!result.ok) {
+        setFormError(result.message)
+      } else {
+        setInfoMessage(`A fresh verification link has been sent to ${targetEmail} if it awaits confirmation.`)
+      }
     } finally {
-      setLoading(false)
+      setResendBusy(false)
     }
   }
 
-  const resetMfaFlow = () => {
-    setMfaSessionToken(null)
-    setMfaCode('')
-    setMfaEmail('')
-    setError('')
-  }
-
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setLoading(true)
-    setError('')
-
-    if (formData.password !== formData.confirmPassword) {
-      setError('Passwords do not match')
-      setLoading(false)
-      return
-    }
-
+  async function handleGoogleSignIn() {
+    if (inFlightRef.current || !configured || !googleEnabled) return
+    setFormError('')
+    setInfoMessage('')
+    inFlightRef.current = true
+    setSubmitting(true)
     try {
-      const data = await api.registerWithEmail(formData.name || '', formData.email, formData.password)
-      login(data.token, data.user)
-      navigate(redirectPath, { replace: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed. Please try again.')
-    } finally {
-      setLoading(false)
+      const result = await signInWithGoogle(redirectPath)
+      if (!result.ok) {
+        setFormError(result.message)
+        inFlightRef.current = false
+        setSubmitting(false)
+      }
+    } catch {
+      setFormError('Unable to start Google sign-in. Please try again.')
+      inFlightRef.current = false
+      setSubmitting(false)
     }
   }
-
-  const handleGoogleSuccess = async (credentialResponse: CredentialResponse) => {
-    const idToken = credentialResponse.credential
-    if (!idToken) {
-      setError('Google authentication failed: missing ID token')
-      return
-    }
-
-    setLoading(true)
-    setError('')
-    try {
-      const data = await api.loginWithGoogle(idToken)
-      login(data.token, data.user)
-      navigate(redirectPath, { replace: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google authentication failed. Please try again.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
 
   return (
     <div className="relative min-h-screen overflow-hidden">
-      {/* Video Background - Landscape Fill */}
       <video
         autoPlay
         muted
         loop
-        className="absolute inset-0 w-full h-full object-cover scale-110 md:scale-105 [filter:brightness(1.22)_contrast(1.18)_saturate(1.28)]"
+        playsInline
+        className="absolute inset-0 h-full w-full scale-110 object-cover [filter:brightness(1.22)_contrast(1.18)_saturate(1.28)] md:scale-105"
       >
         <source src="/loginvideo.mp4" type="video/mp4" />
       </video>
 
-      {/* Dark Overlay for Content Readability */}
-      <div className="absolute inset-0 bg-black/18 dark:bg-black/28"></div>
+      <div className="absolute inset-0 bg-black/18 dark:bg-black/28" />
 
-      {/* Content Container */}
       <div className="relative z-20 flex min-h-screen">
-        {/* Left Panel - Brand (hidden on mobile) */}
-        <div className="hidden md:flex md:w-[55%] bg-gradient-to-br from-[rgba(6,15,35,0.85)] to-[rgba(10,22,40,0.85)] flex-col justify-between p-12 backdrop-blur-sm">
-          {/* Logo and Wordmark */}
+        <div className="hidden flex-col justify-between bg-gradient-to-br from-[rgba(6,15,35,0.85)] to-[rgba(10,22,40,0.85)] p-12 backdrop-blur-sm md:flex md:w-[55%]">
           <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-xl overflow-hidden ring-2 ring-blue-300/40 shadow-[0_0_30px_rgba(37,99,235,0.65)] bg-white/10">
-              <img
-                src="/logo.png"
-                alt="NEXUSCLINIQ logo"
-                className="w-full h-full object-cover"
-              />
+            <div className="h-14 w-14 overflow-hidden rounded-xl bg-white/10 shadow-[0_0_30px_rgba(37,99,235,0.65)] ring-2 ring-blue-300/40">
+              <img src="/logo.png" alt="NexaCliniQ logo" className="h-full w-full object-cover" />
             </div>
-            <div className="text-white font-semibold text-3xl tracking-[0.08em] drop-shadow-[0_0_14px_rgba(37,99,235,0.35)]">
-              NEXUSCLIN<span className="text-blue-600">I</span>Q
+            <div className="text-3xl font-semibold tracking-[0.08em] text-white drop-shadow-[0_0_14px_rgba(37,99,235,0.35)]">
+              NEXACLIN<span className="text-blue-500">I</span>Q
             </div>
           </div>
 
-          {/* Hero Section */}
-          <div className="flex-1 flex flex-col justify-center">
-            <p className="text-blue-400 font-semibold text-xs uppercase tracking-widest mb-6">
+          <div className="flex flex-1 flex-col justify-center">
+            <p className="mb-6 text-xs font-semibold uppercase tracking-widest text-blue-400">
               Clinical intelligence platform
             </p>
-            <h1 className="text-white font-medium text-4xl leading-normal mb-6 max-w-sm">
+            <h1 className="mb-6 max-w-sm text-4xl font-medium leading-normal text-white">
               Redefining how discoveries become cures
             </h1>
-            <p className="text-gray-200 text-sm leading-relaxed max-w-sm mb-8">
-              From compound screening to portfolio decisions — NEXUSCLINIQ brings AI precision to every stage of drug development.
+            <p className="mb-8 max-w-sm text-sm leading-relaxed text-gray-200">
+              From compound screening to portfolio decisions — NexaCliniQ brings transparent modeling and governance to every stage of drug development.
             </p>
-
-            {/* Features List */}
             <div className="space-y-4">
               <div className="flex items-start gap-3">
-                <div className="w-1 h-1 rounded-full bg-blue-400 mt-2 flex-shrink-0"></div>
-                <span className="text-gray-200 text-sm">AI-powered success probability scoring</span>
+                <div className="mt-2 h-1 w-1 flex-shrink-0 rounded-full bg-blue-400" />
+                <span className="text-sm text-gray-200">Success probability scoring with explicit availability states</span>
               </div>
               <div className="flex items-start gap-3">
-                <div className="w-1 h-1 rounded-full bg-blue-400 mt-2 flex-shrink-0"></div>
-                <span className="text-gray-200 text-sm">SHAP explainability on every prediction</span>
+                <div className="mt-2 h-1 w-1 flex-shrink-0 rounded-full bg-blue-400" />
+                <span className="text-sm text-gray-200">Role-protected administration backed by row-level security</span>
               </div>
               <div className="flex items-start gap-3">
-                <div className="w-1 h-1 rounded-full bg-blue-400 mt-2 flex-shrink-0"></div>
-                <span className="text-gray-200 text-sm">Audit-ready logs and governance tools</span>
+                <div className="mt-2 h-1 w-1 flex-shrink-0 rounded-full bg-blue-400" />
+                <span className="text-sm text-gray-200">Audit-ready logs and immutable scenario revisions</span>
               </div>
             </div>
           </div>
 
-          {/* Footer */}
-          <p className="text-gray-400 text-xs">© 2025 NEXUSCLINIQ. Research use only.</p>
+          <p className="text-xs text-gray-400">© 2026 NexaCliniQ. Research use only.</p>
         </div>
 
-        {/* Right Panel - Form */}
-        <div className="w-full md:w-[45%] bg-gradient-to-br from-[rgba(15,23,42,0.85)] to-[rgba(30,41,59,0.85)] flex items-center justify-center p-6 backdrop-blur-sm">
+        <div className="flex w-full items-center justify-center bg-gradient-to-br from-[rgba(15,23,42,0.88)] to-[rgba(30,41,59,0.88)] p-6 backdrop-blur-sm md:w-[45%]">
           <div className="w-full max-w-sm">
-            {/* Form Header */}
-            <h2 className="text-white font-medium text-2xl mb-2">
-              Welcome back
+            <h2 className="mb-2 text-2xl font-medium text-white">
+              {mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create account' : 'Reset password'}
             </h2>
-            <p className="text-gray-200 text-sm mb-8">
-              Sign in to your NEXUSCLINIQ workspace
+            <p className="mb-6 text-sm text-gray-200">
+              {mode === 'login'
+                ? 'Sign in to your NexaCliniQ workspace'
+                : mode === 'register'
+                  ? 'Register with your work email to request access'
+                  : 'Enter your account email to receive a recovery link'}
             </p>
-            {activeTab === 'login' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('register')}
-                className="mb-6 inline-flex items-center rounded-full border border-blue-300/40 bg-blue-500/20 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-blue-100 transition-colors hover:bg-blue-500/30"
+
+            {!configured && (
+              <div
+                role="alert"
+                className="mb-6 rounded-lg border border-amber-400/50 bg-amber-500/20 p-3.5 text-sm text-amber-100"
               >
-                New here? Sign up
-              </button>
+                <p className="font-semibold">Authentication unavailable</p>
+                <p className="mt-1 text-xs leading-relaxed text-amber-100/90">
+                  Supabase Auth is not configured for this environment. Missing:{' '}
+                  <span className="font-mono">{missingConfigKeys.join(', ')}</span>.
+                </p>
+              </div>
             )}
 
-            {mfaSessionToken ? (
-              <form onSubmit={handleMfaVerify} className="space-y-4">
-                <div className="rounded-xl border border-blue-400/40 bg-blue-500/10 p-4 text-sm text-blue-100">
-                  Enter the 6-digit MFA code for {mfaEmail || 'your account'}.
-                </div>
-
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  value={mfaCode}
-                  onChange={(e) => {
-                    setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                    setError('')
-                  }}
-                  placeholder="123456"
-                  className="w-full rounded-lg border border-white/30 bg-white/10 px-4 py-3 text-white placeholder:text-gray-300 outline-none focus:border-blue-400"
-                  required
-                />
-
-                {error && (
-                  <div className="rounded-lg border border-red-400/40 bg-red-500/20 p-3 text-sm text-red-100">
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={loading || mfaCode.length !== 6}
-                  className="w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {loading ? 'Verifying code...' : 'Verify and continue'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={resetMfaFlow}
-                  className="w-full rounded-lg border border-white/30 bg-white/5 px-4 py-3 text-sm font-medium text-gray-200 transition hover:bg-white/10"
-                >
-                  Back to sign in
-                </button>
-              </form>
-            ) : (
+            {mode !== 'forgot' && (
               <>
-            {/* Google Button */}
-            <div className="mb-6 flex justify-center">
-              {googleLoginAvailable ? (
-                <GoogleLogin
-                  onSuccess={handleGoogleSuccess}
-                  onError={() => setError('Google authentication failed')}
-                  theme="filled_blue"
-                  size="large"
-                  text="continue_with"
-                  shape="rectangular"
-                  width="320"
-                />
-              ) : (
-                <div className="w-full p-3 bg-amber-500/20 border border-amber-400/50 rounded-lg backdrop-blur">
-                  <p className="text-amber-100 text-sm">
-                    Google sign-in is not configured. Use email/password sign-in.
-                  </p>
+                <div className="mb-5">
+                  {googleEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleSignIn()}
+                      disabled={submitting || !configured}
+                      aria-busy={submitting}
+                      className="flex h-10 w-full items-center justify-center gap-2.5 rounded-lg border border-white/25 bg-white/10 px-4 text-sm font-medium text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="#EA4335" d="M12 5.04c1.66 0 3.16.57 4.34 1.69l3.25-3.25C17.63 1.66 15.05.5 12 .5 7.42.5 3.47 3.13 1.56 6.96l3.78 2.93C6.24 7.12 8.88 5.04 12 5.04z" />
+                        <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.45c-.28 1.49-1.12 2.75-2.39 3.6l3.67 2.85c2.14-1.98 3.76-4.89 3.76-8.48z" />
+                        <path fill="#FBBC05" d="M5.34 14.11a6.94 6.94 0 0 1 0-4.22L1.56 6.96a11.49 11.49 0 0 0 0 10.08l3.78-2.93z" />
+                        <path fill="#34A853" d="M12 23.5c3.05 0 5.61-1.01 7.48-2.75l-3.67-2.85c-1.01.68-2.31 1.09-3.81 1.09-3.12 0-5.76-2.08-6.66-4.88L1.56 17.04C3.47 20.87 7.42 23.5 12 23.5z" />
+                      </svg>
+                      <span>Continue with Google</span>
+                    </button>
+                  ) : (
+                    <div className="rounded-lg border border-amber-400/40 bg-amber-500/15 p-3 text-xs text-amber-100">
+                      Google sign-in is disabled until configured in Supabase Auth
+                      (<span className="font-mono">VITE_SUPABASE_GOOGLE_ENABLED=true</span>). Use email and password.
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
 
-            {/* Divider */}
-            <div className="relative mb-6">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-white/20"></div>
-              </div>
-              <div className="relative flex justify-center text-xs">
-                <span className="px-2 bg-gradient-to-br from-[rgba(15,23,42,0.85)] to-[rgba(30,41,59,0.85)] text-gray-300">
-                  or continue with email
-                </span>
-              </div>
-            </div>
+                <div className="relative mb-5">
+                  <div className="absolute inset-0 flex items-center">
+                    <div className="w-full border-t border-white/20" />
+                  </div>
+                  <div className="relative flex justify-center text-xs">
+                    <span className="bg-[rgba(22,32,51,0.95)] px-2 text-gray-300">or continue with email</span>
+                  </div>
+                </div>
 
-            {/* Tabs */}
-            <div className="flex gap-6 mb-6 border-b border-white/20">
-              <button
-                onClick={() => setActiveTab('login')}
-                className={`pb-3 text-sm font-medium transition-colors ${
-                  activeTab === 'login'
-                    ? 'text-blue-400 border-b-2 border-blue-400'
-                    : 'text-gray-300 hover:text-gray-200'
-                }`}
-              >
-                Sign in
-              </button>
-              <button
-                onClick={() => setActiveTab('register')}
-                className={`pb-3 text-sm font-medium transition-colors ${
-                  activeTab === 'register'
-                    ? 'text-blue-400 border-b-2 border-blue-400'
-                    : 'text-gray-300 hover:text-gray-200'
-                }`}
-              >
-                Sign up
-              </button>
-            </div>
-
-            {/* Form Content */}
+                <div role="tablist" aria-label="Authentication mode" className="mb-5 flex gap-6 border-b border-white/20">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'login'}
+                    onClick={() => switchMode('login')}
+                    className={`pb-3 text-sm font-medium transition-colors ${
+                      mode === 'login' ? 'border-b-2 border-blue-400 text-blue-400' : 'text-gray-300 hover:text-gray-100'
+                    }`}
+                  >
+                    Sign in
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === 'register'}
+                    onClick={() => switchMode('register')}
+                    className={`pb-3 text-sm font-medium transition-colors ${
+                      mode === 'register' ? 'border-b-2 border-blue-400 text-blue-400' : 'text-gray-300 hover:text-gray-100'
+                    }`}
+                  >
+                    Sign up
+                  </button>
+                </div>
               </>
             )}
-            {!mfaSessionToken && (
-            <form onSubmit={activeTab === 'login' ? handleEmailLogin : handleRegister}>
-              {/* Register - Full Name */}
-              {activeTab === 'register' && (
-                <div className="mb-4">
-                  <label className="block text-gray-200 text-xs font-semibold uppercase tracking-wide mb-2">
+
+            <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+              {mode === 'register' && (
+                <div>
+                  <label htmlFor="auth-name" className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-200">
                     Full name
                   </label>
                   <input
+                    id="auth-name"
                     type="text"
-                    name="name"
-                    value={formData.name}
-                    onChange={handleInputChange}
-                    required={activeTab === 'register'}
-                    placeholder="John Doe"
-                    className="w-full h-9 px-3 border border-white/20 rounded-lg bg-white/10 backdrop-blur text-white placeholder-gray-400 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400"
+                    autoComplete="name"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value)
+                      setFieldErrors((prev) => ({ ...prev, name: undefined }))
+                    }}
+                    aria-invalid={Boolean(fieldErrors.name)}
+                    aria-describedby={fieldErrors.name ? 'auth-name-error' : undefined}
+                    placeholder="Alex Rivera"
+                    className="h-10 w-full rounded-lg border border-white/20 bg-white/10 px-3 text-sm text-white placeholder-gray-400 focus:border-blue-400 focus:outline-none"
+                    required
                   />
+                  {fieldErrors.name && (
+                    <p id="auth-name-error" role="alert" className="mt-1 text-xs text-red-300">
+                      {fieldErrors.name}
+                    </p>
+                  )}
                 </div>
               )}
 
-              {/* Email */}
-              <div className="mb-4">
-                <label className="block text-gray-200 text-xs font-semibold uppercase tracking-wide mb-2">
+              <div>
+                <label htmlFor="auth-email" className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-200">
                   Work email
                 </label>
                 <input
+                  id="auth-email"
                   type="email"
-                  name="email"
-                  value={formData.email}
-                  onChange={handleInputChange}
-                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value)
+                    setFieldErrors((prev) => ({ ...prev, email: undefined }))
+                  }}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  aria-describedby={fieldErrors.email ? 'auth-email-error' : undefined}
                   placeholder="you@organization.com"
-                  className="w-full h-9 px-3 border border-white/20 rounded-lg bg-white/10 backdrop-blur text-white placeholder-gray-400 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400"
-                />
-              </div>
-
-              {/* Password */}
-              <div className="mb-4">
-                <label className="block text-gray-200 text-xs font-semibold uppercase tracking-wide mb-2">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  name="password"
-                  value={formData.password}
-                  onChange={handleInputChange}
+                  className="h-10 w-full rounded-lg border border-white/20 bg-white/10 px-3 text-sm text-white placeholder-gray-400 focus:border-blue-400 focus:outline-none"
                   required
-                  placeholder="••••••••"
-                  className="w-full h-9 px-3 border border-white/20 rounded-lg bg-white/10 backdrop-blur text-white placeholder-gray-400 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400"
                 />
-                {activeTab === 'login' && (
-                  <div className="text-right mt-2">
-                    <a href="#" className="text-blue-400 text-xs hover:text-blue-300 transition-colors">
-                      Forgot password?
-                    </a>
-                  </div>
+                {fieldErrors.email && (
+                  <p id="auth-email-error" role="alert" className="mt-1 text-xs text-red-300">
+                    {fieldErrors.email}
+                  </p>
                 )}
               </div>
 
-              {/* Register - Confirm Password */}
-              {activeTab === 'register' && (
-                <div className="mb-4">
-                  <label className="block text-gray-200 text-xs font-semibold uppercase tracking-wide mb-2">
+              {mode !== 'forgot' && (
+                <div>
+                  <label htmlFor="auth-password" className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-200">
+                    Password
+                  </label>
+                  <input
+                    id="auth-password"
+                    type="password"
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value)
+                      setFieldErrors((prev) => ({ ...prev, password: undefined }))
+                    }}
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    aria-describedby={fieldErrors.password ? 'auth-password-error' : undefined}
+                    placeholder="••••••••"
+                    className="h-10 w-full rounded-lg border border-white/20 bg-white/10 px-3 text-sm text-white placeholder-gray-400 focus:border-blue-400 focus:outline-none"
+                    required
+                  />
+                  {fieldErrors.password && (
+                    <p id="auth-password-error" role="alert" className="mt-1 text-xs text-red-300">
+                      {fieldErrors.password}
+                    </p>
+                  )}
+                  {mode === 'login' && (
+                    <div className="mt-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('forgot')}
+                        className="text-xs text-blue-400 transition-colors hover:text-blue-300"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {mode === 'register' && (
+                <div>
+                  <label htmlFor="auth-confirm-password" className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-200">
                     Confirm password
                   </label>
                   <input
+                    id="auth-confirm-password"
                     type="password"
-                    name="confirmPassword"
-                    value={formData.confirmPassword}
-                    onChange={handleInputChange}
-                    required={activeTab === 'register'}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value)
+                      setFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }))
+                    }}
+                    aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                    aria-describedby={fieldErrors.confirmPassword ? 'auth-confirm-error' : undefined}
                     placeholder="••••••••"
-                    className="w-full h-9 px-3 border border-white/20 rounded-lg bg-white/10 backdrop-blur text-white placeholder-gray-400 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400"
+                    className="h-10 w-full rounded-lg border border-white/20 bg-white/10 px-3 text-sm text-white placeholder-gray-400 focus:border-blue-400 focus:outline-none"
+                    required
                   />
+                  {fieldErrors.confirmPassword && (
+                    <p id="auth-confirm-error" role="alert" className="mt-1 text-xs text-red-300">
+                      {fieldErrors.confirmPassword}
+                    </p>
+                  )}
                 </div>
               )}
 
-              {/* Error Message */}
-              {error && (
-                <div className="mb-4 p-3 bg-red-500/20 border border-red-400/50 rounded-lg backdrop-blur">
-                  <p className="text-red-200 text-sm">{error}</p>
+              {infoMessage && (
+                <div role="status" aria-live="polite" className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 p-3 text-xs leading-relaxed text-emerald-100">
+                  {infoMessage}
                 </div>
               )}
 
-              {/* Submit Button */}
+              {formError && (
+                <div role="alert" className="rounded-lg border border-red-400/50 bg-red-500/20 p-3 text-xs leading-relaxed text-red-100">
+                  {formError}
+                </div>
+              )}
+
+              {pendingVerificationEmail && (
+                <button
+                  type="button"
+                  onClick={() => void handleResendVerification()}
+                  disabled={resendBusy || !configured}
+                  aria-busy={resendBusy}
+                  className="h-9 w-full rounded-lg border border-blue-300/40 bg-blue-500/15 text-xs font-medium text-blue-100 transition hover:bg-blue-500/25 disabled:opacity-60"
+                >
+                  {resendBusy ? 'Resending verification email...' : 'Resend verification email'}
+                </button>
+              )}
+
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full h-10 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-lg text-sm transition-colors disabled:opacity-70 flex items-center justify-center"
+                disabled={submitting || !configured}
+                aria-busy={submitting}
+                className="flex h-10 w-full items-center justify-center rounded-lg bg-blue-600 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {loading ? (
-                  <svg
-                    className="animate-spin h-4 w-4"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    ></circle>
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    ></path>
-                  </svg>
-                ) : activeTab === 'login' ? (
-                  'Sign in to NexusCliQ'
-                ) : (
+                {submitting ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" aria-hidden="true" />
+                    <span>
+                      {mode === 'login' ? 'Signing in...' : mode === 'register' ? 'Creating account...' : 'Sending reset link...'}
+                    </span>
+                  </span>
+                ) : mode === 'login' ? (
+                  'Sign in to NexaCliniQ'
+                ) : mode === 'register' ? (
                   'Create your account'
+                ) : (
+                  'Send password reset link'
                 )}
               </button>
-            </form>
-            )}
 
-            {/* Footer Disclaimer */}
-            <p className="text-center text-gray-300 text-xs leading-relaxed mt-6">
-              By continuing, you agree to NEXUSCLINIQ's Terms of Use and Privacy Policy.
+              {mode === 'forgot' && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="h-9 w-full rounded-lg border border-white/20 bg-white/5 text-xs font-medium text-gray-200 transition hover:bg-white/10"
+                >
+                  Back to sign in
+                </button>
+              )}
+            </form>
+
+            <p className="mt-6 text-center text-xs leading-relaxed text-gray-300">
+              By continuing, you agree to NexaCliniQ's Terms of Use and Privacy Policy.
               <br />
               Not intended for clinical decision-making.
             </p>

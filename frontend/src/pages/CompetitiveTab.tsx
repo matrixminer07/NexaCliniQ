@@ -125,10 +125,13 @@ export function CompetitiveTab() {
       <Card>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <Typography.Title level={4} style={{ marginBottom: 8 }}>Market Landscape Chart</Typography.Title>
-            <Typography.Paragraph style={{ marginBottom: 0 }}>
-              Compare AI-native biotech players by market maturity and AI integration level, with bubble size representing market scale.
+            <Typography.Title level={4} style={{ marginBottom: 8 }}>Market Landscape Chart (Reference)</Typography.Title>
+            <Typography.Paragraph style={{ marginBottom: 8 }}>
+              Compare illustrative AI-native biotech players by market maturity and AI integration level, with bubble size representing reference market scale.
             </Typography.Paragraph>
+            <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+              Example company reference content — not live market capitalization feeds or user workspace analytics.
+            </div>
           </div>
           <button
             type="button"

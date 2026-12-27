@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { clearAuthSession, getAuthToken, getRefreshToken, setAccessToken, setRefreshToken } from '@/auth'
+import { clearAuthSession, getAuthToken } from '@/auth'
 import {
   AdapterError,
   adminAnalyticsStatsSchema,
@@ -36,7 +36,7 @@ import {
   type RoadmapDataResponse,
   type StrategyFeedOption,
 } from '@/adapters'
-import { sharedApiClient } from '@/lib/safeApi'
+import { refreshSupabaseAccessToken, sharedApiClient } from '@/lib/safeApi'
 import type {
   CompetitiveLandscape,
   CounterfactualResponse,
@@ -120,26 +120,7 @@ export const supabaseAdapter = createSupabaseAdapter({
   getAccessToken: () => getAuthToken(),
 })
 
-let refreshInFlight: Promise<string | null> | null = null
-
 const userRoleSchema = z.enum(['admin', 'researcher', 'viewer'])
-
-const authUserSchema = z.object({
-  id: z.string(),
-  email: z.string(),
-  name: z.string().optional(),
-  picture: z.string().optional(),
-  role: userRoleSchema.optional(),
-})
-
-const tokenResponseSchema = z.object({
-  access_token: z.string().optional(),
-  token: z.string().optional(),
-  refresh_token: z.string().optional(),
-  user: authUserSchema.optional(),
-  mfa_required: z.boolean().optional(),
-  mfa_session_token: z.string().optional(),
-})
 
 const adminControlApprovalSchema = z.object({
   id: z.string(),
@@ -171,50 +152,6 @@ const adminModelAnalyticsSchema = z.object({
 
 const genericRecordSchema = z.record(z.string(), z.unknown())
 
-function pickAccessToken(payload: { access_token?: string; token?: string }): string {
-  return payload.access_token ?? payload.token ?? ''
-}
-
-async function attemptRefreshAccessToken(): Promise<string | null> {
-  if (!config.apiBaseUrl) return null
-  if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      try {
-        const refreshToken = getRefreshToken()
-        const response = await fetch(`${config.apiBaseUrl}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
-        })
-        if (!response.ok) {
-          setAccessToken(null)
-          return null
-        }
-        const json: unknown = await response.json()
-        const raw =
-          json && typeof json === 'object' && 'data' in json && (json as { data?: unknown }).data
-            ? (json as { data: unknown }).data
-            : json
-        const parsed = tokenResponseSchema.safeParse(raw)
-        if (!parsed.success) {
-          setAccessToken(null)
-          return null
-        }
-        const token = pickAccessToken(parsed.data) || null
-        setAccessToken(token)
-        return token
-      } catch {
-        setAccessToken(null)
-        return null
-      } finally {
-        refreshInFlight = null
-      }
-    })()
-  }
-  return refreshInFlight
-}
-
 function handleUnauthorized(): void {
   clearAuthSession()
 }
@@ -224,7 +161,7 @@ const adminClient = createHttpClient({
   timeoutMs: 12_000,
   maxRetries: 1,
   getAuthToken: () => getAuthToken(),
-  onRefreshToken: attemptRefreshAccessToken,
+  onRefreshToken: refreshSupabaseAccessToken,
   onUnauthorized: handleUnauthorized,
   serviceLabel: 'NexaCliniQ Admin API',
 })
@@ -234,7 +171,7 @@ const nodeClient = createHttpClient({
   timeoutMs: 12_000,
   maxRetries: 1,
   getAuthToken: () => getAuthToken(),
-  onRefreshToken: attemptRefreshAccessToken,
+  onRefreshToken: refreshSupabaseAccessToken,
   onUnauthorized: handleUnauthorized,
   serviceLabel: 'NexaCliniQ Platform API',
 })
@@ -260,200 +197,10 @@ export const api = {
     nodeClient.cancelByKey(requestKey)
   },
 
-  async getGoogleOAuthState() {
-    try {
-      return await sharedApiClient.get(
-        '/auth/google/state',
-        z.object({
-          configured: z.boolean().optional(),
-          state: z.string().nullable(),
-          expires_in: z.number(),
-        }),
-        { skipAuthRetry: true }
-      )
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async me() {
-    try {
-      return await sharedApiClient.get('/auth/me', authUserSchema)
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async logout() {
-    try {
-      return await sharedApiClient.post(
-        '/auth/logout',
-        undefined,
-        z.object({ success: z.boolean() }),
-        { skipAuthRetry: true }
-      )
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async refreshAccessToken() {
-    const token = await attemptRefreshAccessToken()
-    if (!token) {
-      throw new AdapterError({
-        kind: 'unauthorized',
-        status: 401,
-        message: 'Session refresh failed. Please sign in again.',
-        retryable: false,
-      })
-    }
-    return { access_token: token }
-  },
-
-  async forgotPassword(email: string) {
-    try {
-      return await nodeClient.post(
-        '/auth/forgot-password',
-        { email },
-        z.object({ success: z.boolean(), message: z.string() }),
-        { skipAuthRetry: true }
-      )
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async loginWithGoogle(idToken: string) {
-    try {
-      const oauthState = await api.getGoogleOAuthState()
-      if (oauthState.configured === false || !oauthState.state) {
-        throw new AdapterError({
-          kind: 'missing_config',
-          message: 'Google sign-in is not configured.',
-          actionHint: 'Use email/password sign-in or configure Google OAuth.',
-          missingKeys: ['GOOGLE_CLIENT_ID'],
-        })
-      }
-      const payload = await sharedApiClient.post(
-        '/auth/google/verify',
-        { idToken, state: oauthState.state },
-        tokenResponseSchema,
-        { skipAuthRetry: true }
-      )
-      if (!payload.user) {
-        throw new AdapterError({
-          kind: 'validation',
-          message: 'Sign-in response omitted user profile details.',
-        })
-      }
-      const token = pickAccessToken(payload)
-      setAccessToken(token)
-      setRefreshToken(payload.refresh_token ?? null)
-      return { token, user: payload.user }
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async loginWithEmail(email: string, password: string) {
-    try {
-      const payload = await sharedApiClient.post(
-        '/auth/login',
-        { email, password },
-        tokenResponseSchema,
-        { skipAuthRetry: true }
-      )
-      if (payload.mfa_required) {
-        return {
-          token: '',
-          user: { id: '', email },
-          mfa_required: true,
-          mfa_session_token: payload.mfa_session_token,
-        }
-      }
-      if (!payload.user) {
-        throw new AdapterError({
-          kind: 'validation',
-          message: 'Sign-in response omitted user profile details.',
-        })
-      }
-      const token = pickAccessToken(payload)
-      setAccessToken(token)
-      setRefreshToken(payload.refresh_token ?? null)
-      return { token, user: payload.user }
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async registerWithEmail(name: string, email: string, password: string) {
-    try {
-      const payload = await sharedApiClient.post(
-        '/auth/register',
-        { name, email, password },
-        tokenResponseSchema,
-        { skipAuthRetry: true }
-      )
-      if (!payload.user) {
-        throw new AdapterError({
-          kind: 'validation',
-          message: 'Registration response omitted user profile details.',
-        })
-      }
-      const token = pickAccessToken(payload)
-      setAccessToken(token)
-      setRefreshToken(payload.refresh_token ?? null)
-      return { token, user: payload.user }
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async verifyMfaLogin(mfaSessionToken: string, code: string) {
-    try {
-      const payload = await sharedApiClient.post(
-        '/auth/mfa/verify',
-        { mfa_session_token: mfaSessionToken, code },
-        tokenResponseSchema,
-        { skipAuthRetry: true }
-      )
-      if (!payload.user) {
-        throw new AdapterError({
-          kind: 'validation',
-          message: 'MFA response omitted user profile details.',
-        })
-      }
-      const token = pickAccessToken(payload)
-      setAccessToken(token)
-      setRefreshToken(payload.refresh_token ?? null)
-      return { token, user: payload.user }
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async setupMfa() {
-    try {
-      return await sharedApiClient.post(
-        '/auth/mfa/setup',
-        undefined,
-        z.object({ secret: z.string(), qr_code_base64: z.string(), mfa_setup_token: z.string() })
-      )
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
-  },
-
-  async verifyMfaSetup(code: string, mfaSetupToken: string) {
-    try {
-      return await sharedApiClient.post(
-        '/auth/mfa/verify-setup',
-        { code, mfa_setup_token: mfaSetupToken },
-        z.object({ mfa_enabled: z.boolean() })
-      )
-    } catch (error) {
-      rethrowAdapterError(error)
-    }
+  cancelAll() {
+    sharedApiClient.cancelAll()
+    adminClient.cancelAll()
+    nodeClient.cancelAll()
   },
 
   async adminSystemHealth() {
@@ -945,7 +692,7 @@ export const api = {
     }
   },
 
-  async submitContact(payload: { name: string; email: string; company: string; message: string }) {
+  async submitContact(payload: { name: string; email: string; company: string; message: string; requestType?: 'contact' | 'newsletter' }) {
     try {
       return await nodeClient.post('/contact', payload, contactResponseSchema)
     } catch (error) {
@@ -960,7 +707,7 @@ export const api = {
   nexusAnalysis(payload: Record<string, string>, signal?: AbortSignal) {
     return api.analysisFeed(payload, signal)
   },
-  nexusContact(payload: { name: string; email: string; company: string; message: string }) {
+  nexusContact(payload: { name: string; email: string; company: string; message: string; requestType?: 'contact' | 'newsletter' }) {
     return api.submitContact(payload)
   },
 }

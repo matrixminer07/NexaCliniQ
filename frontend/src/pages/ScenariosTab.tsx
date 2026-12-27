@@ -1,38 +1,50 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api } from '@/services/api'
+import { supabase } from '@/lib/supabaseClient'
 import {
   AdapterError,
+  createFinancialPlanningAdapter,
   createInitialLoadState,
+  formatCurrencyAmount,
   formatUserError,
   isUnauthorizedError,
+  type FinancialRevisionRecord,
   type LoadState,
 } from '@/adapters'
 import { DataStateBanner } from '@/components/DataStateBanner'
 import { useAppStore } from '@/store'
 import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
-import type { Scenario } from '@/types'
 
 export function ScenariosTab() {
   const navigate = useNavigate()
-  const setFeatureA = useAppStore((s) => s.setFeatureA)
   const setCurrentTab = useAppStore((s) => s.setCurrentTab)
-  const [state, setState] = useState<LoadState<Scenario[]>>(() =>
-    createInitialLoadState<Scenario[]>()
+  const adapter = useMemo(() => createFinancialPlanningAdapter(supabase), [])
+  const [state, setState] = useState<LoadState<FinancialRevisionRecord[]>>(() =>
+    createInitialLoadState<FinancialRevisionRecord[]>()
   )
   const [actionError, setActionError] = useState<string | null>(null)
-  const latestRef = useRef<{ data: Scenario[]; updatedAt: number } | null>(null)
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null)
+  const latestRef = useRef<{ data: FinancialRevisionRecord[]; updatedAt: number } | null>(null)
 
   const load = useCallback(async () => {
     setActionError(null)
     setState((prev) => ({ ...prev, status: 'loading', error: null }))
     try {
-      const data = await api.scenarios()
+      const page = await adapter.listRevisions({ page: 1, pageSize: 100, status: 'active' })
+      // Keep only the latest revision per scenario_id for card overview.
+      const latestByScenario = new Map<string, FinancialRevisionRecord>()
+      for (const item of page.items) {
+        const existing = latestByScenario.get(item.scenario_id)
+        if (!existing || item.revision_number > existing.revision_number) {
+          latestByScenario.set(item.scenario_id, item)
+        }
+      }
+      const unique = [...latestByScenario.values()]
       const now = Date.now()
-      latestRef.current = { data, updatedAt: now }
+      latestRef.current = { data: unique, updatedAt: now }
       setState({
-        status: data.length === 0 ? 'empty' : 'success',
-        data,
+        status: unique.length === 0 ? 'empty' : 'success',
+        data: unique,
         error: null,
         lastUpdatedAt: now,
       })
@@ -40,8 +52,7 @@ export function ScenariosTab() {
       const adapterError =
         error instanceof AdapterError
           ? error
-          : new AdapterError({ kind: 'network', message: 'Failed to load scenarios.' })
-      if (adapterError.kind === 'aborted') return
+          : new AdapterError({ kind: 'server', message: 'Failed to load saved scenarios.' })
       if (isUnauthorizedError(adapterError)) {
         setState({ status: 'unauthorized', data: null, error: adapterError, lastUpdatedAt: null })
         return
@@ -57,42 +68,22 @@ export function ScenariosTab() {
       }
       setState({ status: 'error', data: null, error: adapterError, lastUpdatedAt: null })
     }
-  }, [])
+  }, [adapter])
 
   useEffect(() => {
     void load()
-    return () => {
-      api.cancel('scenarios:list')
-    }
   }, [load])
 
-  const onDelete = async (id: string) => {
+  const onArchive = async (scenarioId: string, name: string) => {
     setActionError(null)
+    setActionSuccess(null)
     try {
-      await api.deleteScenario(id)
-      const nextItems = (state.data ?? []).filter((scenario) => scenario.id !== id)
-      const now = Date.now()
-      latestRef.current = { data: nextItems, updatedAt: now }
-      setState({
-        status: nextItems.length === 0 ? 'empty' : 'success',
-        data: nextItems,
-        error: null,
-        lastUpdatedAt: now,
-      })
+      await adapter.archiveScenario(scenarioId)
+      setActionSuccess(`Archived "${name}". Its immutable revision history remains preserved.`)
+      await load()
     } catch (error) {
-      setActionError(formatUserError(error, 'Failed to delete scenario.'))
+      setActionError(formatUserError(error, 'Failed to archive scenario.'))
     }
-  }
-
-  const onLoad = (scenario: Scenario) => {
-    if (scenario.inputs) {
-      if (typeof scenario.inputs.toxicity === 'number') setFeatureA('toxicity', scenario.inputs.toxicity)
-      if (typeof scenario.inputs.bioavailability === 'number') setFeatureA('bioavailability', scenario.inputs.bioavailability)
-      if (typeof scenario.inputs.solubility === 'number') setFeatureA('solubility', scenario.inputs.solubility)
-      if (typeof scenario.inputs.binding === 'number') setFeatureA('binding', scenario.inputs.binding)
-      if (typeof scenario.inputs.molecular_weight === 'number') setFeatureA('molecular_weight', scenario.inputs.molecular_weight)
-    }
-    setCurrentTab('predict')
   }
 
   const items = state.data ?? []
@@ -100,19 +91,32 @@ export function ScenariosTab() {
   return (
     <section className="space-y-4">
       <div className="card-p">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-lg">Saved Scenarios</h2>
-          <button
-            type="button"
-            className="btn-ghost"
-            aria-label="Refresh scenarios"
-            onClick={() => void load()}
-            disabled={state.status === 'loading'}
-          >
-            ↻
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg">Saved Financial Scenarios</h2>
+            <p className="text-sm text-ink-secondary">
+              Latest immutable revision for each active scenario stored in your private Supabase workspace.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-primary text-xs px-3 py-1.5"
+              onClick={() => setCurrentTab('financial-planning')}
+            >
+              Open Financial Planning
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label="Refresh scenarios"
+              onClick={() => void load()}
+              disabled={state.status === 'loading'}
+            >
+              ↻
+            </button>
+          </div>
         </div>
-        <p className="text-sm text-ink-secondary">Load or remove previously saved what-if scenarios.</p>
       </div>
 
       {actionError ? (
@@ -120,13 +124,18 @@ export function ScenariosTab() {
           {actionError}
         </div>
       ) : null}
+      {actionSuccess ? (
+        <div role="status" className="rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-100">
+          {actionSuccess}
+        </div>
+      ) : null}
 
       <DataStateBanner
         status={state.status}
         error={state.error}
         lastUpdatedAt={state.lastUpdatedAt}
-        emptyTitle="No saved scenarios yet"
-        emptyMessage="Save a scenario from your modeling workflow to see it here."
+        emptyTitle="No active scenarios yet"
+        emptyMessage="Create a financial planning scenario to see its latest revision here."
         onRetry={() => void load()}
         onSignIn={() => navigate('/login', { replace: true })}
       />
@@ -140,23 +149,35 @@ export function ScenariosTab() {
           </>
         ) : null}
 
-        {items.map((scenario) => {
-          const createdLabel = scenario.created_at
-            ? new Date(scenario.created_at).toLocaleDateString()
-            : 'N/A'
-
-          return (
-            <article key={scenario.id} className="card-p">
-              <div className="font-medium text-ink-primary">{scenario.name || 'Untitled'}</div>
-              <div className="text-xs text-ink-secondary mt-1">Type: {scenario.tags?.[0] || 'Scenario'}</div>
-              <div className="text-xs text-ink-secondary mt-1">Date: {createdLabel}</div>
-              <div className="mt-3 flex items-center gap-2">
-                <button type="button" className="btn-ghost" onClick={() => onLoad(scenario)}>Load</button>
-                <button type="button" className="btn-ghost" onClick={() => void onDelete(scenario.id)}>Delete</button>
-              </div>
-            </article>
-          )
-        })}
+        {items.map((scenario) => (
+          <article key={scenario.scenario_id} className="card-p space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="font-medium text-ink-primary">{scenario.scenario_name}</div>
+              <span className="rounded border border-white/15 px-2 py-0.5 text-[10px] font-mono text-ink-secondary">
+                v{scenario.revision_number}
+              </span>
+            </div>
+            <div className="text-xs text-ink-secondary">{scenario.project_name} · {scenario.method}</div>
+            <div className="font-mono text-lg text-[#00C896]">
+              {formatCurrencyAmount(scenario.npv, scenario.currency)}
+            </div>
+            <div className="text-xs text-ink-tertiary">
+              Updated {scenario.created_at.slice(0, 10)} (UTC)
+            </div>
+            <div className="pt-2 flex items-center gap-2">
+              <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('financial-planning')}>
+                Open
+              </button>
+              <button
+                type="button"
+                className="btn-ghost text-xs text-amber-200"
+                onClick={() => void onArchive(scenario.scenario_id, scenario.scenario_name)}
+              >
+                Archive
+              </button>
+            </div>
+          </article>
+        ))}
       </div>
     </section>
   )

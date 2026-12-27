@@ -162,6 +162,12 @@ export const analysisResponseSchema = z.object({
 export const contactResponseSchema = z.object({
   success: z.boolean(),
   message: z.string(),
+  requestStored: z.boolean().optional(),
+  providerAccepted: z.boolean().optional(),
+  requestType: z.enum(['contact', 'newsletter']).optional(),
+  emailStatus: z.enum(['sent', 'skipped', 'failed']).optional(),
+  emailDelivery: z.enum(['provider_accepted', 'skipped_unconfigured', 'provider_rejected', 'failed']).optional(),
+  persistence: z.string().optional(),
 })
 
 export const competitivePlayerSchema = z.object({

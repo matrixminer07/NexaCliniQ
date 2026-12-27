@@ -1,5 +1,5 @@
 import type { ZodType } from 'zod'
-import type { SupabaseConfig } from './config'
+import { isPublishableSupabaseKey, type SupabaseConfig } from './config'
 import { AdapterError, createMissingConfigError, type LoadState } from './errors'
 import { createHttpClient } from './httpClient'
 
@@ -40,7 +40,14 @@ export function createSupabaseAdapter(options: SupabaseAdapterOptions): Supabase
     baseUrl: restBaseUrl,
     timeoutMs: options.timeoutMs ?? 12_000,
     maxRetries: 1,
-    getAuthToken: () => options.getAccessToken?.() ?? (config.configured ? config.anonKey : null),
+    // Modern sb_publishable_* keys are opaque keys, not JWTs — pass them only
+    // via the `apikey` header unless a verified user access token is present.
+    getAuthToken: () => {
+      const userToken = options.getAccessToken?.()
+      if (userToken) return userToken
+      if (!config.configured || isPublishableSupabaseKey(config.anonKey)) return null
+      return config.anonKey
+    },
     fetchImpl: options.fetchImpl,
     credentials: 'omit',
     serviceLabel: 'Supabase',

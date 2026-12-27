@@ -1,8 +1,16 @@
-﻿.venv/
+.venv/
 __pycache__/
 *.pyc
 node_modules/
 frontend/node_modules/
+node-backend/node_modules/
 frontend/dist/
+dist/
 logs/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*service_account*.json

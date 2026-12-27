@@ -5,7 +5,6 @@ import { Sidebar } from '@/components/Sidebar'
 import { TabShell } from '@/components/TabShell'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import { useAuth } from '@/contexts/AuthContext'
-import { useSocketLiveStats } from '@/services/socket'
 import type { TabKey } from '@/types'
 import { MarketSizingTab } from '@/pages/MarketSizingTab'
 import { RiskRegisterTab } from '@/pages/RiskRegisterTab'
@@ -23,6 +22,7 @@ const PipelineTab = lazy(() => import('@/pages/PipelineTab').then((m) => ({ defa
 const HistoryTab = lazy(() => import('@/pages/HistoryTab').then((m) => ({ default: m.HistoryTab })))
 const ScenariosTab = lazy(() => import('@/pages/ScenariosTab').then((m) => ({ default: m.ScenariosTab })))
 const FinancialTab = lazy(() => import('@/pages/FinancialTab').then((m) => ({ default: m.FinancialTab })))
+const FinancialPlanningTab = lazy(() => import('@/pages/FinancialPlanningTab').then((m) => ({ default: m.FinancialPlanningTab })))
 
 const tabTitles: Record<TabKey, string> = {
   predict: 'Predict',
@@ -30,16 +30,17 @@ const tabTitles: Record<TabKey, string> = {
   strategy: 'Strategy',
   'market-sizing': 'Market Sizing',
   'risk-register': 'Risk Register',
-  'financial-detail': 'Financial Detail',
-  'executive-summary': 'Executive Summary',
-  competition: 'Competition',
-  regulatory: 'Regulatory',
-  partnerships: 'Partnerships',
+  'financial-detail': 'Financial Detail (Reference)',
+  'executive-summary': 'Workspace Summary',
+  competition: 'Competition (Reference)',
+  regulatory: 'Regulatory (Reference)',
+  partnerships: 'Partnerships (Reference)',
   roadmap: 'Roadmap',
-  pipeline: 'Pipeline',
-  history: 'History',
-  scenarios: 'Scenarios',
-  financial: 'Budget',
+  pipeline: 'Pipeline (Reference)',
+  history: 'History & Reports',
+  scenarios: 'Saved Scenarios',
+  financial: 'Budget (Reference)',
+  'financial-planning': 'Financial Planning',
 }
 
 class TabErrorBoundary extends Component<
@@ -101,15 +102,11 @@ export function AppDashboard() {
   const tab = useAppStore((s) => s.currentTab)
   const sidebarOpen = useAppStore((s) => s.sidebarOpen)
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen)
-  const totalAnalysed = useAppStore((s) => s.totalAnalysed)
-  const passRate = useAppStore((s) => s.passRate)
-  const { user, logout } = useAuth()
-  const isAdmin = String(user?.role ?? '').toLowerCase() === 'admin'
+  const { user, role, logout } = useAuth()
+  const isAdmin = role === 'admin'
   const [tabError, setTabError] = useState<string | null>(null)
   const [tabError401, setTabError401] = useState(false)
   const [retryTick, setRetryTick] = useState(0)
-
-  const socketStatus = useSocketLiveStats()
 
   useEffect(() => {
     setTabError(null)
@@ -165,6 +162,8 @@ export function AppDashboard() {
         return <ScenariosTab />
       case 'financial':
         return <FinancialTab />
+      case 'financial-planning':
+        return <FinancialPlanningTab />
       default:
         return <PredictTab />
     }
@@ -187,13 +186,6 @@ export function AppDashboard() {
       </TabErrorBoundary>
     </TabShell>
   )
-
-  const streamLabel =
-    socketStatus === 'connected'
-      ? 'Live'
-      : socketStatus === 'connecting'
-        ? 'Connecting'
-        : 'Offline'
 
   return (
     <div
@@ -239,32 +231,6 @@ export function AppDashboard() {
                   <p className="pn-topbar-kicker">NexaCliniQ Workspace</p>
                   <h1 className="pn-topbar-title truncate">{title}</h1>
                 </div>
-                <div className="hidden xl:flex items-center gap-2 text-[11px]">
-                  <span className="pn-stat-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--dot-api)' }} />
-                    <span className="text-ink-tertiary">Predictions</span>
-                    <span className="font-semibold text-ink-primary">
-                      {totalAnalysed !== null ? totalAnalysed.toLocaleString() : '—'}
-                    </span>
-                  </span>
-                  <span className="pn-stat-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-state-caution" />
-                    <span className="text-ink-tertiary">Pass Rate</span>
-                    <span className="font-semibold text-ink-primary">
-                      {passRate !== null ? `${passRate.toFixed(1)}%` : '—'}
-                    </span>
-                  </span>
-                  <span className="pn-stat-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{
-                        backgroundColor:
-                          socketStatus === 'connected' ? 'var(--dot-api)' : 'var(--dot-static)',
-                      }}
-                    />
-                    <span className="font-semibold text-ink-primary">{streamLabel}</span>
-                  </span>
-                </div>
               </div>
               <div className="flex items-center gap-2">
                 {isAdmin ? (
@@ -279,13 +245,25 @@ export function AppDashboard() {
                 <button
                   type="button"
                   className="pn-admin-btn rounded-md px-3 py-1.5 text-xs border"
+                  onClick={() => navigate('/profile')}
+                >
+                  Profile
+                </button>
+                <button
+                  type="button"
+                  className="pn-admin-btn rounded-md px-3 py-1.5 text-xs border"
                   onClick={() => void onLogout()}
                 >
                   Logout
                 </button>
-                <div className="pn-avatar h-8 w-8 rounded-full text-[11px] font-semibold inline-flex items-center justify-center" aria-label="User avatar">
+                <button
+                  type="button"
+                  onClick={() => navigate('/profile')}
+                  className="pn-avatar h-8 w-8 rounded-full text-[11px] font-semibold inline-flex items-center justify-center"
+                  aria-label="Open profile settings"
+                >
                   {getInitials(user?.name)}
-                </div>
+                </button>
               </div>
             </div>
           </header>

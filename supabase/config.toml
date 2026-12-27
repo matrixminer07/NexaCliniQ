@@ -23,7 +23,12 @@ port = 54323
 [auth]
 enabled = true
 site_url = "http://localhost:3000"
-additional_redirect_urls = ["http://localhost:3000/login", "http://localhost:3000/app"]
+additional_redirect_urls = [
+  "http://localhost:3000/login",
+  "http://localhost:3000/app",
+  "http://localhost:3000/auth/callback",
+  "http://localhost:3000/auth/reset-password"
+]
 enable_signup = true
 enable_anonymous_sign_ins = false
 minimum_password_length = 12

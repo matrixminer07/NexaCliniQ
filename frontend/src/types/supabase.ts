@@ -545,6 +545,195 @@ export interface Database {
         Update: never
         Relationships: []
       }
+      risk_register_items: {
+        Row: {
+          id: string
+          owner_id: string
+          project_id: string | null
+          title: string
+          category: 'Data' | 'Regulatory' | 'Execution' | 'Financial' | 'Partnership' | 'Clinical'
+          severity: 'high' | 'medium' | 'low'
+          probability: number
+          impact: number
+          score: number
+          status: 'Open' | 'Mitigating' | 'Monitored' | 'Closed'
+          description: string
+          mitigation: string
+          due_quarter: string
+          idempotency_key: string | null
+          created_at: string
+          updated_at: string
+          schema_version: number
+        }
+        Insert: {
+          id?: string
+          owner_id: string
+          project_id?: string | null
+          title: string
+          category: 'Data' | 'Regulatory' | 'Execution' | 'Financial' | 'Partnership' | 'Clinical'
+          severity: 'high' | 'medium' | 'low'
+          probability: number
+          impact: number
+          status?: 'Open' | 'Mitigating' | 'Monitored' | 'Closed'
+          description?: string
+          mitigation?: string
+          due_quarter?: string
+          idempotency_key?: string | null
+          created_at?: string
+          updated_at?: string
+          schema_version?: number
+        }
+        Update: {
+          project_id?: string | null
+          title?: string
+          category?: 'Data' | 'Regulatory' | 'Execution' | 'Financial' | 'Partnership' | 'Clinical'
+          severity?: 'high' | 'medium' | 'low'
+          probability?: number
+          impact?: number
+          status?: 'Open' | 'Mitigating' | 'Monitored' | 'Closed'
+          description?: string
+          mitigation?: string
+          due_quarter?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'fk_risk_register_project_owner'
+            columns: ['project_id', 'owner_id']
+            isOneToOne: false
+            referencedRelation: 'projects'
+            referencedColumns: ['id', 'owner_id']
+          },
+        ]
+      }
+      roadmap_milestones: {
+        Row: {
+          id: string
+          owner_id: string
+          project_id: string | null
+          phase_name: string
+          phase_years: string
+          phase_color: string
+          budget_musd: number
+          year: number
+          quarter: 'Q1' | 'Q2' | 'Q3' | 'Q4'
+          title: string
+          description: string
+          kpi: string
+          status: 'Planned' | 'In Progress' | 'Completed' | 'Delayed'
+          idempotency_key: string | null
+          created_at: string
+          updated_at: string
+          schema_version: number
+        }
+        Insert: {
+          id?: string
+          owner_id: string
+          project_id?: string | null
+          phase_name: string
+          phase_years?: string
+          phase_color?: string
+          budget_musd?: number
+          year: number
+          quarter: 'Q1' | 'Q2' | 'Q3' | 'Q4'
+          title: string
+          description?: string
+          kpi?: string
+          status?: 'Planned' | 'In Progress' | 'Completed' | 'Delayed'
+          idempotency_key?: string | null
+          created_at?: string
+          updated_at?: string
+          schema_version?: number
+        }
+        Update: {
+          project_id?: string | null
+          phase_name?: string
+          phase_years?: string
+          phase_color?: string
+          budget_musd?: number
+          year?: number
+          quarter?: 'Q1' | 'Q2' | 'Q3' | 'Q4'
+          title?: string
+          description?: string
+          kpi?: string
+          status?: 'Planned' | 'In Progress' | 'Completed' | 'Delayed'
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'fk_roadmap_milestones_project_owner'
+            columns: ['project_id', 'owner_id']
+            isOneToOne: false
+            referencedRelation: 'projects'
+            referencedColumns: ['id', 'owner_id']
+          },
+        ]
+      }
+      compound_comparisons: {
+        Row: {
+          id: string
+          owner_id: string
+          project_id: string | null
+          name: string
+          therapeutic_area: TherapeuticAreaValue
+          compound_a: Json
+          compound_b: Json
+          notes: string
+          idempotency_key: string | null
+          created_at: string
+          updated_at: string
+          schema_version: number
+        }
+        Insert: {
+          id?: string
+          owner_id: string
+          project_id?: string | null
+          name: string
+          therapeutic_area: TherapeuticAreaValue
+          compound_a: Json
+          compound_b: Json
+          notes?: string
+          idempotency_key?: string | null
+          created_at?: string
+          updated_at?: string
+          schema_version?: number
+        }
+        Update: {
+          project_id?: string | null
+          name?: string
+          therapeutic_area?: TherapeuticAreaValue
+          compound_a?: Json
+          compound_b?: Json
+          notes?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'fk_compound_comparisons_project_owner'
+            columns: ['project_id', 'owner_id']
+            isOneToOne: false
+            referencedRelation: 'projects'
+            referencedColumns: ['id', 'owner_id']
+          },
+        ]
+      }
+      contact_subscriptions: {
+        Row: {
+          id: string
+          request_type: 'contact' | 'newsletter'
+          name: string
+          email: string
+          company: string
+          message: string
+          unsubscribe_token: string
+          unsubscribed_at: string | null
+          email_status: 'not_attempted' | 'skipped_unconfigured' | 'provider_accepted' | 'provider_rejected' | 'failed'
+          provider_name: string | null
+          provider_message_id: string | null
+          created_at: string
+          schema_version: number
+        }
+        Insert: never
+        Update: never
+        Relationships: []
+      }
     }
     Views: {
       project_summary_v: {
@@ -595,6 +784,32 @@ export interface Database {
           fail_count: number | null
           avg_probability: number | null
           latest_run_at: string | null
+        }
+        Relationships: []
+      }
+      financial_revision_history_v: {
+        Row: {
+          revision_id: string | null
+          scenario_id: string | null
+          project_id: string | null
+          project_name: string | null
+          owner_id: string | null
+          created_by: string | null
+          scenario_name: string | null
+          scenario_description: string | null
+          scenario_status: WorkspaceRecordStatus | null
+          current_revision_num: number | null
+          revision_number: number | null
+          change_summary: string | null
+          idempotency_key: string | null
+          created_at: string | null
+          method: string | null
+          method_version: string | null
+          currency: string | null
+          npv: number | null
+          rnpv: number | null
+          inputs: Json | null
+          outputs: Json | null
         }
         Relationships: []
       }
@@ -658,6 +873,83 @@ export interface Database {
         }
         Returns: string
       }
+      financial_currency_decimals: {
+        Args: {
+          p_currency: string
+        }
+        Returns: number
+      }
+      calculate_npv_simple_annual: {
+        Args: {
+          p_currency: string
+          p_initial_outlay: number
+          p_annual_cash_flows: number[]
+          p_discount_rate_pct: number
+        }
+        Returns: Json
+      }
+      calculate_npv_legacy_ramp: {
+        Args: {
+          p_currency: string
+          p_capex: number
+          p_peak_revenue: number
+          p_success_probability: number
+          p_discount_rate_pct: number
+          p_years: number
+        }
+        Returns: Json
+      }
+      save_financial_scenario_revision: {
+        Args: {
+          p_project_id: string
+          p_scenario_id: string | null
+          p_name: string
+          p_description: string
+          p_method: string
+          p_inputs: Json
+          p_change_summary?: string
+          p_expected_revision_num?: number | null
+          p_idempotency_key?: string | null
+        }
+        Returns: Array<{
+          scenario_id: string
+          revision_id: string
+          revision_number: number
+          owner_id: string
+          created_at: string
+          inputs: Json
+          outputs: Json
+          replayed: boolean
+        }>
+      }
+      duplicate_financial_scenario: {
+        Args: {
+          p_source_scenario_id: string
+          p_new_name: string
+          p_source_revision_id?: string | null
+          p_idempotency_key?: string | null
+        }
+        Returns: Array<{
+          scenario_id: string
+          revision_id: string
+          revision_number: number
+          owner_id: string
+          created_at: string
+          inputs: Json
+          outputs: Json
+          replayed: boolean
+        }>
+      }
+      archive_financial_scenario: {
+        Args: {
+          p_scenario_id: string
+        }
+        Returns: boolean
+      }
+      get_my_role: {
+        Args: Record<PropertyKey, never>
+        Returns: AppRole | null
+      }
       log_audit_event: {
         Args: {
           p_actor_id: string | null
@@ -673,6 +965,26 @@ export interface Database {
           p_metadata?: Json
         }
         Returns: string
+      }
+      admin_workspace_overview: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      admin_list_profiles: {
+        Args: {
+          p_limit?: number
+          p_offset?: number
+        }
+        Returns: Array<{
+          id: string
+          email: string
+          display_name: string
+          organization: string | null
+          job_title: string | null
+          role: AppRole
+          created_at: string
+          updated_at: string
+        }>
       }
     }
     Enums: {

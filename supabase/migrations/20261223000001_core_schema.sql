@@ -176,9 +176,9 @@ BEGIN
   v_display_name := left(
     btrim(
       COALESCE(
-        NULLIF(NEW.raw_user_meta_data ->> 'display_name', ''),
-        NULLIF(NEW.raw_user_meta_data ->> 'full_name', ''),
-        NULLIF(split_part(COALESCE(NEW.email, ''), '@', 1), ''),
+        NULLIF(btrim(COALESCE(NEW.raw_user_meta_data ->> 'display_name', '')), ''),
+        NULLIF(btrim(COALESCE(NEW.raw_user_meta_data ->> 'full_name', '')), ''),
+        NULLIF(btrim(split_part(COALESCE(NEW.email, ''), '@', 1)), ''),
         'Researcher'
       )
     ),

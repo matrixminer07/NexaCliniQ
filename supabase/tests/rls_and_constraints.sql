@@ -321,4 +321,149 @@ BEGIN
 END;
 $$;
 
+-- =============================================================================
+-- Test 6: FINANCIAL PLANNING NPV VERTICAL SLICE (Migration 000005)
+-- =============================================================================
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
+SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', true);
+
+DO $$
+DECLARE
+  v_calc      JSONB;
+  v_saved_1   RECORD;
+  v_replay    RECORD;
+  v_saved_2   RECORD;
+  v_dup       RECORD;
+  v_archived  BOOLEAN;
+BEGIN
+  -- Reference exactness check: outlay 100, inflow 110 after 1 year at 10% => EXACT 0
+  v_calc := public.calculate_npv_simple_annual('USD', 100, ARRAY[110]::numeric[], 10);
+  IF (v_calc ->> 'npv')::numeric <> 0 THEN
+    RAISE EXCEPTION 'FAIL: expected exact NPV 0 for 100 / [110] / 10%%, got %', v_calc ->> 'npv';
+  END IF;
+
+  -- Reject discount rate <= -100%
+  BEGIN
+    PERFORM public.calculate_npv_simple_annual('USD', 100, ARRAY[110]::numeric[], -100);
+    RAISE EXCEPTION 'FAIL: rate -100%% should have been rejected';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    RAISE NOTICE 'PASS: rate -100%% rejected';
+  END;
+
+  -- Reject non-finite NaN
+  BEGIN
+    PERFORM public.calculate_npv_simple_annual('USD', 'NaN'::numeric, ARRAY[110]::numeric[], 10);
+    RAISE EXCEPTION 'FAIL: NaN outlay should have been rejected';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    RAISE NOTICE 'PASS: NaN outlay rejected';
+  END;
+
+  -- Atomic create + idempotent replay
+  SELECT * INTO v_saved_1
+  FROM public.save_financial_scenario_revision(
+    'aaaaaaaa-0000-4000-8000-000000000001',
+    NULL,
+    'SQL Test NPV Scenario',
+    'Exact zero verification',
+    'simple_annual_npv',
+    '{"currency":"USD","initial_outlay":100,"annual_cash_flows":[110],"discount_rate_pct":10}'::jsonb,
+    'Initial commit',
+    NULL,
+    'sql-test-npv-idem-1'
+  );
+  IF v_saved_1.replayed OR v_saved_1.revision_number <> 1 OR (v_saved_1.outputs ->> 'npv')::numeric <> 0 THEN
+    RAISE EXCEPTION 'FAIL: unexpected save_financial_scenario_revision result';
+  END IF;
+
+  SELECT * INTO v_replay
+  FROM public.save_financial_scenario_revision(
+    'aaaaaaaa-0000-4000-8000-000000000001',
+    NULL,
+    'SQL Test NPV Scenario',
+    'Exact zero verification',
+    'simple_annual_npv',
+    '{"currency":"USD","initial_outlay":100,"annual_cash_flows":[110],"discount_rate_pct":10}'::jsonb,
+    'Retry commit',
+    NULL,
+    'sql-test-npv-idem-1'
+  );
+  IF NOT v_replay.replayed OR v_replay.revision_id <> v_saved_1.revision_id THEN
+    RAISE EXCEPTION 'FAIL: idempotency retry did not replay original committed revision';
+  END IF;
+
+  -- Save rev 2 with matching expected_revision_num = 1
+  SELECT * INTO v_saved_2
+  FROM public.save_financial_scenario_revision(
+    'aaaaaaaa-0000-4000-8000-000000000001',
+    v_saved_1.scenario_id,
+    'SQL Test NPV Scenario',
+    'Updated cash flow',
+    'simple_annual_npv',
+    '{"currency":"USD","initial_outlay":100,"annual_cash_flows":[121],"discount_rate_pct":10}'::jsonb,
+    'Rev 2 update',
+    1,
+    'sql-test-npv-idem-2'
+  );
+  IF v_saved_2.revision_number <> 2 OR (v_saved_2.outputs ->> 'npv')::numeric <> 10 THEN
+    RAISE EXCEPTION 'FAIL: expected rev 2 NPV=10, got rev=% npv=%', v_saved_2.revision_number, v_saved_2.outputs ->> 'npv';
+  END IF;
+
+  -- Stale optimistic concurrency check (expected_revision_num = 1 when current is 2) must raise 40001
+  BEGIN
+    PERFORM * FROM public.save_financial_scenario_revision(
+      'aaaaaaaa-0000-4000-8000-000000000001',
+      v_saved_1.scenario_id,
+      'Stale Edit',
+      '',
+      'simple_annual_npv',
+      '{"currency":"USD","initial_outlay":100,"annual_cash_flows":[130],"discount_rate_pct":10}'::jsonb,
+      'Stale edit attempt',
+      1,
+      'sql-test-npv-idem-stale'
+    );
+    RAISE EXCEPTION 'FAIL: stale revision edit should have raised serialization_failure';
+  EXCEPTION WHEN serialization_failure THEN
+    RAISE NOTICE 'PASS: concurrent edit conflict rejected with 40001';
+  END;
+
+  -- Duplicate scenario + archive
+  SELECT * INTO v_dup
+  FROM public.duplicate_financial_scenario(
+    v_saved_1.scenario_id,
+    'SQL Test NPV Copy',
+    v_saved_1.revision_id,
+    'sql-test-npv-dup-1'
+  );
+  IF v_dup.scenario_id = v_saved_1.scenario_id OR (v_dup.outputs ->> 'npv')::numeric <> 0 THEN
+    RAISE EXCEPTION 'FAIL: duplicate_financial_scenario did not preserve source revision 1';
+  END IF;
+
+  v_archived := public.archive_financial_scenario(v_dup.scenario_id);
+  IF NOT v_archived THEN
+    RAISE EXCEPTION 'FAIL: archive_financial_scenario returned false for own active scenario';
+  END IF;
+
+  -- Bob cannot archive or duplicate Alice's scenario
+  PERFORM set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","role":"authenticated"}', true);
+  PERFORM set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+
+  IF public.archive_financial_scenario(v_saved_1.scenario_id) THEN
+    RAISE EXCEPTION 'FAIL: Bob archived Alice scenario';
+  END IF;
+
+  BEGIN
+    PERFORM * FROM public.duplicate_financial_scenario(
+      v_saved_1.scenario_id, 'Bob Theft Copy', NULL, 'bob-theft-dup'
+    );
+    RAISE EXCEPTION 'FAIL: Bob duplicated Alice scenario';
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'PASS: Bob blocked from duplicating Alice scenario';
+  END;
+
+  RAISE NOTICE 'PASS: Financial planning NPV RPC, idempotency, concurrency, duplicate, archive & isolation verified';
+END;
+$$;
+
 ROLLBACK;

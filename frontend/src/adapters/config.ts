@@ -4,15 +4,20 @@ export interface AppEnv {
   VITE_SOCKET_URL?: string
   VITE_SUPABASE_URL?: string
   VITE_SUPABASE_ANON_KEY?: string
+  VITE_SUPABASE_GOOGLE_ENABLED?: string
   VITE_GOOGLE_CLIENT_ID?: string
   PROD?: boolean
 }
+
+export type SupabasePublicKeyType = 'publishable' | 'legacy_anon' | 'invalid' | 'missing'
 
 export interface SupabaseConfig {
   url: string
   anonKey: string
   configured: boolean
   missingKeys: string[]
+  keyType?: SupabasePublicKeyType
+  keyError?: string
 }
 
 export interface ApiConfig {
@@ -21,6 +26,7 @@ export interface ApiConfig {
   nodeApiBaseUrl: string | null
   socketUrl: string | null
   googleClientId: string | null
+  supabaseGoogleEnabled: boolean
   supabase: SupabaseConfig
   issues: string[]
 }
@@ -52,6 +58,72 @@ function isValidHttpOrRelativeUrl(value: string): boolean {
   }
 }
 
+function decodeJwtRole(token: string): string | null {
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const decoded =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8')
+    const payload = JSON.parse(decoded) as { role?: unknown }
+    return typeof payload.role === 'string' ? payload.role.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Classifies a browser-safe Supabase public key.
+ * Accepts modern `sb_publishable_*` keys and legacy anon keys,
+ * while explicitly rejecting privileged `sb_secret_*` and `service_role` JWTs.
+ */
+export function classifySupabasePublicKey(rawKey: string | undefined): {
+  valid: boolean
+  keyType: SupabasePublicKeyType
+  reason?: string
+} {
+  const key = (rawKey ?? '').trim()
+  if (!key || isPlaceholder(key)) {
+    return { valid: false, keyType: 'missing' }
+  }
+  if (/\s/.test(key)) {
+    return { valid: false, keyType: 'invalid', reason: 'VITE_SUPABASE_ANON_KEY must not contain whitespace.' }
+  }
+  if (key.startsWith('sb_secret_')) {
+    return {
+      valid: false,
+      keyType: 'invalid',
+      reason: 'Privileged Supabase secret keys (sb_secret_*) must never be used in VITE_SUPABASE_ANON_KEY.',
+    }
+  }
+  if (key.startsWith('sb_publishable_')) {
+    if (key.length < 24) {
+      return {
+        valid: false,
+        keyType: 'invalid',
+        reason: 'VITE_SUPABASE_ANON_KEY looks like an incomplete sb_publishable_ key.',
+      }
+    }
+    return { valid: true, keyType: 'publishable' }
+  }
+  const jwtRole = decodeJwtRole(key)
+  if (jwtRole === 'service_role') {
+    return {
+      valid: false,
+      keyType: 'invalid',
+      reason: 'Privileged Supabase service_role JWT keys must never be used in VITE_SUPABASE_ANON_KEY.',
+    }
+  }
+  return { valid: true, keyType: 'legacy_anon' }
+}
+
+export function isPublishableSupabaseKey(rawKey: string | undefined): boolean {
+  return (rawKey ?? '').trim().startsWith('sb_publishable_')
+}
+
 export function normalizeApiBase(raw: string | undefined, isProd: boolean): string | null {
   const cleaned = cleanEnvValue(raw)
   if (!cleaned) {
@@ -77,7 +149,7 @@ export function normalizeApiBase(raw: string | undefined, isProd: boolean): stri
 
 export function readSupabaseConfig(env: AppEnv): SupabaseConfig {
   const rawUrl = cleanEnvValue(env.VITE_SUPABASE_URL)
-  const rawKey = cleanEnvValue(env.VITE_SUPABASE_ANON_KEY)
+  const rawKey = (env.VITE_SUPABASE_ANON_KEY ?? '').trim()
   const missingKeys: string[] = []
 
   const urlValid =
@@ -87,14 +159,16 @@ export function readSupabaseConfig(env: AppEnv): SupabaseConfig {
     !(env.PROD && LOOPBACK_PATTERN.test(rawUrl))
   if (!urlValid) missingKeys.push('VITE_SUPABASE_URL')
 
-  const keyValid = rawKey.length > 0 && !isPlaceholder(rawKey)
-  if (!keyValid) missingKeys.push('VITE_SUPABASE_ANON_KEY')
+  const keyInfo = classifySupabasePublicKey(rawKey)
+  if (!keyInfo.valid) missingKeys.push('VITE_SUPABASE_ANON_KEY')
 
   return {
     url: urlValid ? rawUrl : '',
-    anonKey: keyValid ? rawKey : '',
+    anonKey: keyInfo.valid ? rawKey : '',
     configured: missingKeys.length === 0,
     missingKeys,
+    keyType: keyInfo.keyType,
+    keyError: keyInfo.reason,
   }
 }
 
@@ -107,8 +181,10 @@ export function buildAppConfig(env: AppEnv): ApiConfig {
     issues.push('VITE_API_URL is invalid or points to localhost in production.')
   }
 
+  // Optional separate Node backend: disabled (null) in production when unset
+  // so frontend-only Vercel deployments do not require a Node backend for auth.
   const rawNodeApi = cleanEnvValue(env.VITE_NODE_API_URL)
-  let nodeApiBaseUrl: string | null = '/api'
+  let nodeApiBaseUrl: string | null = isProd ? null : '/api'
   if (rawNodeApi) {
     if (!isValidHttpOrRelativeUrl(rawNodeApi) || (isProd && LOOPBACK_PATTERN.test(rawNodeApi))) {
       nodeApiBaseUrl = null
@@ -118,6 +194,7 @@ export function buildAppConfig(env: AppEnv): ApiConfig {
     }
   }
 
+  // Optional WebSocket server: disabled (null) when unset.
   const rawSocket = cleanEnvValue(env.VITE_SOCKET_URL)
   let socketUrl: string | null = null
   if (rawSocket) {
@@ -130,8 +207,13 @@ export function buildAppConfig(env: AppEnv): ApiConfig {
 
   const rawGoogle = cleanEnvValue(env.VITE_GOOGLE_CLIENT_ID)
   const googleClientId = rawGoogle && !isPlaceholder(rawGoogle) ? rawGoogle : null
+  // Defaults strictly to false until explicitly enabled after Google OAuth setup.
+  const supabaseGoogleEnabled = cleanEnvValue(env.VITE_SUPABASE_GOOGLE_ENABLED).toLowerCase() === 'true'
 
   const supabase = readSupabaseConfig(env)
+  if (supabase.keyError) {
+    issues.push(supabase.keyError)
+  }
 
   return {
     apiBaseUrl,
@@ -139,6 +221,7 @@ export function buildAppConfig(env: AppEnv): ApiConfig {
     nodeApiBaseUrl,
     socketUrl,
     googleClientId,
+    supabaseGoogleEnabled: supabase.configured && supabaseGoogleEnabled,
     supabase,
     issues,
   }
@@ -151,6 +234,7 @@ export function readAppConfig(): ApiConfig {
     VITE_SOCKET_URL: import.meta.env.VITE_SOCKET_URL as string | undefined,
     VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL as string | undefined,
     VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined,
+    VITE_SUPABASE_GOOGLE_ENABLED: import.meta.env.VITE_SUPABASE_GOOGLE_ENABLED as string | undefined,
     VITE_GOOGLE_CLIENT_ID: import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined,
     PROD: Boolean(import.meta.env.PROD),
   }

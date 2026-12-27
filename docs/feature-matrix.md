@@ -1,110 +1,89 @@
-# NexaClinIQ Feature Matrix & Baseline Trace
+# NexaCliniQ Feature Matrix — Before & After Audit with Evidence
 
-> Read-only audit generated before any Supabase migration or runtime code fixes.
-> Status definitions:
-> - **working**: wired end-to-end against an active handler in the current single-port runtime (note: currently in-memory only — not Supabase-persisted)
-> - **hardcoded**: renders static constants/local formulas instead of database/server data
-> - **disconnected**: component/page/client exists in repo but is not routed or imported by the active app
-> - **duplicate**: redundant implementation alongside an active equivalent
-> - **unverified**: code exists but requires live services/credentials or unrun checks to confirm
-> - **externally blocked**: cannot run in this container (missing runtime/credentials/external service or untrusted artifact)
+> **Status Notice — Full Feature Parity Not Yet Achieved**
+> Several required features depend on separate Python ML hosting, live Supabase credentials, OAuth/SMTP provider setup, or independent scientific validation. Every such row is explicitly marked **pending** or **externally blocked** below. No synthetic, heuristic, or LLM-simulated predictions are presented as validated outputs.
 
-## 1. Active Frontend Trace (`main.tsx` → `App.tsx` → `AppDashboard.tsx`)
+Status definitions:
+- **wired (code-verified)**: connected to real Supabase schema/RLS or hardened Express routes and verified by static/unit checks (live DB execution still blocked where no live Supabase project is configured)
+- **reference only**: clearly labeled illustrative example company content, strictly separated from user analytics
+- **honest availability (pending)**: UI preserves source references and documents limitations/provenance; active submit controls are removed until separate Python hosting and validation exist
+- **removed / disabled**: unused legacy polling, dead mock invocation, or unverified connection removed
+- **pending / externally blocked**: requires live Supabase instance, email provider, Google OAuth setup, or separate Python hosting/validation
 
-Entry chain: `frontend/src/main.tsx` (`ConfigProvider` → optional `GoogleOAuthProvider` → `AuthProvider` → `BrowserRouter` → `App`) → `frontend/src/App.tsx`.
+---
 
-### Public & Auth Routes
+## 1. Public & Auth Routes
 
-| Route / UI | Action / Control | Handler & Client | Data Source | Persistence | Auth | Failure State | Current Status | Test |
-|---|---|---|---|---|---|---|---|---|
-| `/` & `/intro` (`LandingPage`) | Nav anchor links (`#hero`, `#services`, `#about`, `#process`, `#pricing`, `#faq`) | Native hash links | Static copy | None | Public | N/A | working | none |
-| `/` (`LandingPage`) | Strategy filter buttons (`setStrategyFilter`) | React local state | Static JSX data | None | Public | N/A | hardcoded | none |
-| `/` (`LandingPage`) | FAQ toggle button (`showAllFaqs`) | React local state | Static JSX data | None | Public | N/A | hardcoded | none |
-| `/` (`LandingPage`) | Contact / newsletter form (`onContactSubmit`) | `api.nexusContact` → `POST /api/contact` (`nodeClient`) | Express `node-backend` (`inMemoryContacts` or `nexus_contacts`) | In-memory (lost on restart; DB absent) | Public | Displays error / 400 if fields missing; email skipped if Resend/SendGrid unset | working (in-memory only) | `node-backend/test/api.test.js` (2 pass, 2 FAIL in Turn 1 state) |
-| `/` (`LandingPage`) | Footer social links (`LinkedIn`, `X`) | `href="#"` | Placeholder | None | Public | Dead link | disconnected | none |
-| `/login` (`LoginPage`) | Google Sign-In button | `api.getGoogleOAuthState` + `api.loginWithGoogle` → `GET /api/auth/google/state`, `POST /api/auth/google/verify` | Express + `google-auth-library` | Stateless JWT | Public | Shows "Google sign-in is not configured" banner when `VITE_GOOGLE_CLIENT_ID` unset | externally blocked | `node-backend/test/api.test.js` (2 pass for `/api/auth/login` Google branch) |
-| `/login` (`LoginPage`) | Email/password Sign In form | `api.loginWithEmail` → `POST /api/auth/login` (fallback `/api/v1/auth/login`) | Express `inMemoryUsers` / `app_users` | In-memory (lost on restart) | Public | Inline red error box; MFA step if `mfa_required` returned | working (in-memory; **no persistent DB**) | `api.test.js` email-login **FAILS** (Turn 1 default `dbAvailable=false`) |
-| `/login` (`LoginPage`) | Email/password Sign Up form | `api.registerWithEmail` → `POST /api/auth/register` (fallback `/api/v1/auth/register`) | Express `inMemoryUsers` / `app_users` | In-memory (grants `role: 'admin'`!) | Public | Inline error on mismatch/409/weak password | working (in-memory; **privilege bug**) | `api.test.js` register **FAILS** (Turn 1 default `dbAvailable=false`) |
-| `/login` (`LoginPage`) | "Forgot password?" link | `<a href="#">` (`api.forgotPassword` exists in `services/api.ts` but is never called!) | None | None | Public | Dead link | disconnected | none |
-| `/login` (`LoginPage`) | MFA verification form | `api.verifyMfaLogin` → `POST /api/auth/mfa/verify` | **No route in Node backend** (only in legacy Flask `app.py`) | None | Pre-auth | 404 from Express | disconnected | none |
-| Auth rehydration (`AuthContext.tsx`) | On mount token refresh + `/me` | `api.refreshAccessToken` → `POST /api/auth/refresh`, `api.me` → `GET /api/auth/me` | Express JWT + `sessionStorage`/`localStorage` | Browser storage | Bearer JWT | Clears session & redirects to `/login` on 401 | working | `api.test.js` verify passes |
+| Route / UI | Before (Baseline Audit) | After (Current Implementation) | Persistence / Auth | Evidence & Test | Status |
+|---|---|---|---|---|---|
+| `/` & `/intro` (`LandingPage`) | Working nav links; intro video + particles; static strategy/FAQ | Preserved exact hero video (`/videos/intro-hero-landscape-v2.mp4`), tsParticles (`40`, `0.9`, `60`), Framer Motion entrance, scroll chevron, navbar, and `useReducedMotion()` support | Public, static marketing copy | `tests/landing-intro.test.mjs`, `tests/feature-wiring.test.mjs` | **wired (code-verified)** |
+| `/` (`LandingPage`) Newsletter / Contact | `POST /api/contact` returned generic `"Message received"` regardless of email delivery; no email format/length validation | Validates email format & field bounds; accepts `requestType: 'contact' \| 'newsletter'`; explicitly distinguishes stored request (`requestStored`) from email provider acceptance (`providerAccepted`, `emailDelivery: provider_accepted \| skipped_unconfigured \| provider_rejected \| failed`) | Express `node-backend` (`nexus_contacts` or dev memory); Supabase schema `public.contact_subscriptions` (admin SELECT only) added in `000006` | `node-backend/test/api.test.js`, `tests/feature-wiring.test.mjs` | **wired (live SMTP & live DB pending)** |
+| `GET /api/unsubscribe` | Idempotent unsubscribe HTML response when token valid | Retained idempotent unsubscribe behavior (`COALESCE(unsubscribed_at, CURRENT_TIMESTAMP)`), PII-safe 400/404/200 HTML states | Express `node-backend` | `node-backend/test/api.test.js` (3 unsubscribe tests) | **wired (code-verified)** |
+| `/` Footer social links | Dead `href="#"` placeholders | Unchanged placeholder links | None | None | **pending** |
+| `/login` (`LoginPage`) Google & Email Auth | Express in-memory auth granting `role: 'admin'` on signup; legacy `GoogleOAuthProvider`; dead forgot-password link | Replaced by single Supabase client + `AuthContext` (`get_my_role()` RPC in `000004`); sign up, email verification, resend, sign in, Google via Supabase when configured, forgot/reset password, logout, profile editing; legacy auth paths removed from release path | Supabase Auth + `app_private.user_roles` | `tests/auth-flows.test.mjs`, `tests/supabase-migrations.test.mjs` | **wired (live Supabase/OAuth/SMTP blocked)** |
+| `/login` MFA verification | Called nonexistent Express `/api/auth/mfa/verify` | Legacy Flask MFA endpoints remain pending separate Python hosting or Supabase MFA configuration | Pending | None | **pending / externally blocked** |
 
-### Protected Workspace Routes (`/app`, `/dashboard` → `AppDashboard.tsx`)
+---
 
-| Route / Tab | Action / Control | Handler & Client | Data Source | Persistence | Auth | Failure State | Current Status | Test |
-|---|---|---|---|---|---|---|---|---|
-| Header (`AppDashboard`) | `Admin Console` button | `navigate('/admin-site')` | Role check (`user?.role === 'admin'`) | None | Admin only | Hidden for non-admins | working | none |
-| Header (`AppDashboard`) | `Logout` button | `AuthContext.logout()` → `POST /api/auth/logout` | Clears `sessionStorage`/`localStorage` | Browser storage | Bearer JWT | Always clears locally even if remote fails | working | none |
-| Header (`AppDashboard`) | Live metrics badges (`Predictions`, `Accuracy`, `Live`) | `useSocketLiveStats()` (`services/socket.ts`) | Disabled unless `VITE_SOCKET_URL` set; reads static Zustand defaults | None | Protected | Shows stale defaults while labeled "Live" | hardcoded / disconnected | none |
-| Sidebar tab `predict` (`PredictTab`) | Feature sliders/inputs + Submit form | `api.predict` → `POST /api/predict`; `api.counterfactual` → `POST /api/counterfactual` | Express `mockData.js` deterministic heuristic (also `localPreview` via `localPrediction.ts` before submit) | In-memory history array | Protected UI (**API route lacks `requireAuth` check!**) | Redirects on 401; in DEV silently falls back to `localPrediction.ts`; error text mentions port 5000 | hardcoded (heuristic, not trained ML) | none |
-| Sidebar tab `compare` (`CompareTab`) | Compound A/B sliders, name, TA select, Radar chart | Zustand `useAppStore` only | Client memory | None (lost on reload) | Protected UI | Empty-state guard | working (client-only) | none |
-| Sidebar tab `executive-summary` (`ExecutiveSummaryTab`) | Refresh button, KPI cards, line/bar charts | `api.executiveSummaryData()` → `GET /api/executive-summary` | Express `mockData.js` seeded at 847 + in-memory history; **client `FALLBACK_DATA` after 5s timer** | In-memory + hardcoded seed | Protected UI | Silently falls back to `FALLBACK_DATA` | hardcoded (seeded numbers) | none |
-| Sidebar tab `market-sizing` (`MarketSizingTab`) | Refresh, Export CSV, Export PNG, Pie chart | `api.marketData()` → `GET /api/market-data` | Express `mockData.js`; client `FALLBACK` | Static | Protected UI | Falls back to `FALLBACK` with note | hardcoded | none |
-| Sidebar tab `risk-register` (`RiskRegisterTab`) | Severity filters, expand row, Refresh, Export CSV | `api.riskRegisterData()` → `GET /api/risk-register` | Express `mockData.js`; client `FALLBACK_RISKS` | Static | Protected UI | Falls back to `FALLBACK_RISKS` | hardcoded | none |
-| Sidebar tab `roadmap` (`RoadmapTab`) | Year filter buttons (`0..5`), timeline list | `api.roadmapData()` → `GET /api/roadmap` | Express `mockData.js`; client inline fallback | Static | Protected UI | Inline fallback data | hardcoded | none |
-| Sidebar tab `regulatory` (`RegulatoryTab`) | Horizontal stage pipelines display | Static import `regulatoryPipelines` (`novacuraData.ts`) | Static TS constant | None | Protected UI | N/A | hardcoded | none |
-| Sidebar tab `partnerships` (`PartnershipsTab`) | Category filter buttons (`All`, `AI/Tech`, `CRO`, `Pharma`, `Data`) | Static import `partners` (`novacuraData.ts`) | Static TS constant | None | Protected UI | N/A | hardcoded | none |
-| Sidebar tab `strategy` (`StrategyTab`) | 3-option comparison table | Static import `strategyMetricRows` (`novacuraData.ts`) | Static TS constant | None | Protected UI | N/A | hardcoded | none |
-| Sidebar tab `financial` (`FinancialTab`) | 3 allocation sliders ($500M constraint), Export CSV, Export PNG | Client `roiCalculator` (`novacuraData.ts`) | Client math | None | Protected UI | N/A | hardcoded (client formula) | none |
-| Sidebar tab `financial-detail` (`FinancialDetailTab`) | Option tabs, capex/opex/cashflow tables | `api.financialDetail()` → `GET /api/strategy/financial-detail` | Express `mockData.js`; client `FALLBACK_FINANCIAL_DETAILS` | Static | Protected UI | Note: line 206 hides fallback tables when `error` is set | hardcoded | none |
-| Sidebar tab `pipeline` (`PipelineTab`) | Static timeline bars (`8.9 years` vs `5.5 years`) | None | Static JSX | None | Protected UI | N/A | hardcoded | none |
-| Sidebar tab `history` (`HistoryTab`) | Search input, Refresh button, predictions table | `api.history(50)` → `GET /api/history` | Express `inMemoryHistory` (seeded with 3 demo rows) | In-memory (lost on restart) | Protected UI (**API route lacks `requireAuth` check!**) | 6s timer shows empty message; 401 logs out | working (in-memory only) | none |
-| Tab `scenarios` (`ScenariosTab`) | Refresh, Load into Predict, Delete | `api.scenarios()` → `GET /api/scenarios`, `api.deleteScenario(id)` → `DELETE /api/scenarios/:id` | Express `inMemoryScenarios` (seeded with 1 row) | In-memory | Protected UI (**API route lacks `requireAuth` check!**) | Delete silently ignores errors | **disconnected** (no link in `Sidebar.tsx`!) | none |
-| Tab `competition` (`CompetitiveTab`) | Scatter bubble chart | `api.marketData()` → `GET /api/market-data` (fallback `marketBubbles`) | Express `mockData.js` / static `novacuraData.ts` | Static | Protected UI | Keeps fallback silently | **disconnected** (no link in `Sidebar.tsx`!) | none |
+## 2. Protected Workspace Routes (`/app`, `/dashboard` → `AppDashboard.tsx`)
 
-### Admin Route (`/admin-site` → `AdminDashboard.tsx`; `/admin`, `/admin/analytics`, `/admin/controls` redirect here)
+| Tab / UI | Before (Baseline Audit) | After (Current Implementation) | Persistence / Auth | Evidence & Test | Status |
+|---|---|---|---|---|---|
+| Header (`AppDashboard`) | `useSocketLiveStats()` showing stale `Predictions —`, `Pass Rate —`, `Offline` pills | Removed `useSocketLiveStats()` and stale telemetry pills; `disconnectSharedSocket()` retained for sign-out cleanup; zero auto-connect when `VITE_SOCKET_URL` unset | Protected UI | `tests/feature-wiring.test.mjs` | **removed / disabled** |
+| Header `Admin Console` & `Logout` | Role read from Express JWT | Reads verified role from `get_my_role()` RPC; clears private state on logout | Supabase Auth + protected role store | `tests/auth-flows.test.mjs` | **wired (code-verified)** |
+| `financial-planning` (`FinancialPlanningTab`) | Did not exist | Full vertical slice: exact PostgreSQL `NUMERIC` NPV (`simple_annual_npv`, `100 / [110] / 10% = 0`), separate `legacy_ramp_npv`, atomic immutable revisions, idempotency keys, `40001` concurrency handling, notes/tags, comparison, filtered paginated history, SHA-256 verified private CSV/JSON reports | Supabase `projects`, `scenarios`, `scenario_revisions`, `notes`, `tags`, `report_metadata`, private `reports` bucket | `tests/financial-planning.test.mjs`, `supabase/migrations/20261223000005_financial_npv_rpc.sql`, `docs/financial-methods.md` | **wired (live Supabase execution pending)** |
+| `executive-summary` (`ExecutiveSummaryTab` → Workspace Summary) | Express `mockData.js` seeded with fake `847`, `3.4yr`, `84%` and 5s fallback | Real RLS-scoped counts via `createPlanningWorkspaceAdapter().getWorkspaceSummary()` (projects, scenarios, revisions, reports, open/high risks, completed milestones, comparisons, verified runs). Zero fake numbers; explicitly omits unverified ML metrics | Supabase RLS count queries | `frontend/src/pages/ExecutiveSummaryTab.tsx`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| `risk-register` (`RiskRegisterTab`) | Read-only Express `mockData.js` + `FALLBACK_RISKS` | Full owner-scoped Supabase CRUD (`listRisks`, `createRisk`, `updateRisk`, `deleteRisk`), inline form, severity & status filters, DB-computed `score = probability * impact`, formula-safe CSV export | `public.risk_register_items` (`000006`, RLS owner CRUD + admin SELECT) | `frontend/src/pages/RiskRegisterTab.tsx`, `tests/supabase-migrations.test.mjs`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| `roadmap` (`RoadmapTab`) | Read-only Express `mockData.js` + inline fallback | Full owner-scoped Supabase CRUD (`listMilestones`, `createMilestone`, `updateMilestone`, `deleteMilestone`), dynamic phase rollups computed strictly from saved rows, Year `1–5` filter | `public.roadmap_milestones` (`000006`, RLS owner CRUD + admin SELECT) | `frontend/src/pages/RoadmapTab.tsx`, `tests/supabase-migrations.test.mjs`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| `compare` (`CompareTab`) | Client-only Zustand sliders + Radar chart (lost on reload) | Preserves A/B sliders + Radar chart labeled as user-entered inputs (not ML prediction); adds persisted Supabase CRUD (`listComparisons`, `saveComparison`, `deleteComparison`) + Load saved profile | `public.compound_comparisons` (`000006`, RLS owner CRUD + admin SELECT) | `frontend/src/pages/CompareTab.tsx`, `tests/supabase-migrations.test.mjs`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| `history` (`HistoryTab` → History & Reports) | Express `inMemoryHistory` demo rows (unauthenticated route) | Real Supabase `financialPlanning.listRevisions` + `planningWorkspace.listMyReports` with 60s owner-scoped private signed-URL downloads; explicitly notes legacy Python ML logs are pending | `public.scenario_revisions`, `public.report_metadata`, private `reports` bucket | `frontend/src/pages/HistoryTab.tsx`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| `scenarios` (`ScenariosTab` → Saved Scenarios) | Disconnected from `Sidebar.tsx`; Express `inMemoryScenarios` | Exposed in `Sidebar.tsx` under `Records`; lists latest immutable revision per active Supabase scenario with Open in Financial Planning and Archive actions | `public.scenarios`, `public.scenario_revisions` | `frontend/src/components/Sidebar.tsx`, `frontend/src/pages/ScenariosTab.tsx`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| `predict` (`PredictTab` → Predict (Pending)) | Active `Run Prediction` submit button hitting Express heuristic `mockData.js` & `localPrediction.ts` | **Honest availability page**: active submit control, `api.predict`, and `api.counterfactual` removed. Documents Python dependency, `model.joblib`/`ensemble.joblib` safety hold, `model_metadata.json` (`ChEMBL`, `n_train=126`, `n_test=32`, `trained_at=2026-03-21T07:43:30.564617`, unverified `1.00` metrics), and preserved source files | None (pending Python hosting) | `frontend/src/pages/PredictTab.tsx`, `tests/feature-wiring.test.mjs` | **honest availability (pending)** |
+| `market-sizing` (`MarketSizingTab`) | Presented Express `mockData.js` as live market sizing | Explicitly labeled **Example company reference content**, separated from user analytics; formula-safe CSV export | Reference dataset | `frontend/src/pages/MarketSizingTab.tsx`, `tests/feature-wiring.test.mjs` | **reference only** |
+| `financial-detail` (`FinancialDetailTab`) | Presented Express `mockData.js` as financial detail | Explicitly labeled **Example company financial template**, separated from persisted Financial Planning scenarios | Reference dataset | `frontend/src/pages/FinancialDetailTab.tsx`, `tests/feature-wiring.test.mjs` | **reference only** |
+| `competition` (`CompetitiveTab`) | Disconnected Express `mockData.js` / static `novacuraData.ts` | Explicitly labeled **Example company reference content**, separated from user analytics | Reference dataset | `frontend/src/pages/CompetitiveTab.tsx`, `tests/feature-wiring.test.mjs` | **reference only** |
+| `pipeline` (`PipelineTab`) | Static `8.9 yr` vs `5.5 yr` JSX bars | Explicitly labeled **illustrative reference assumptions**, not measured workspace outcomes or validated ML | Static reference | `frontend/src/pages/PipelineTab.tsx`, `tests/feature-wiring.test.mjs` | **reference only** |
+| `strategy`, `regulatory`, `partnerships`, `financial` | Static `novacuraData.ts` templates | Labeled `(Ref)` in `Sidebar.tsx` with amber illustrative template banners, strictly separate from user analytics | Static reference | `tests/feature-wiring.test.mjs` | **reference only** |
 
-| Section / Control | Handler & Client | Data Source | Persistence | Auth | Failure State | Current Status | Test |
-|---|---|---|---|---|---|---|---|
-| Overview & 30s polling | `api.adminAnalyticsStats`, `api.adminSystemHealth`, `api.adminAnalyticsModels` | Express in-memory (`requireAdmin`) | In-memory | Bearer JWT (`role=admin`) | Section-level error banner | working (in-memory; **8 TS type errors in `AdminDashboard.tsx`**) | none |
-| Users table & role update | `api.adminListUsers`, `api.adminUpdateUserRole` | Express `inMemoryUsers` | In-memory | Bearer JWT (`role=admin`) | Toast error | working (in-memory) | none |
-| Audit log table | `api.adminAuditLogs` | Express `inMemoryAuditLogs` ring buffer (max 200) | In-memory | Bearer JWT (`role=admin`) | Section-level error banner | working (in-memory) | none |
-| Model versions & Rollback button | `api.adminControlsModels`, `api.adminControlsRollback` | Express `modelHistory` (2 static rows) | In-memory | Bearer JWT (`role=admin`) | Toast error | hardcoded (no real model deployment) | none |
-| Unrouted admin pages | `AdminAnalyticsPage.tsx`, `AdminControlsPage.tsx`, `AdminDashboardPage.tsx` | Exist in `frontend/src/pages/` | N/A | N/A | Never rendered (`App.tsx` redirects to `/admin-site`) | duplicate / disconnected | none |
+---
 
-## 2. Disconnected Frontend Modules (Zero Active Imports)
+## 3. Admin Route (`/admin-site` → `AdminDashboard.tsx`)
 
-| Folder / File | Referenced Client / Store | Notes |
-|---|---|---|
-| `frontend/src/components/chembl/*` | `utils/api.ts` | ChEMBL import UI — disconnected |
-| `frontend/src/components/database/*` | `utils/api.ts` | Legacy DB history & model stats — disconnected |
-| `frontend/src/components/financial/*` | `hooks/useSocket.ts`, `store/financialStore.ts` | NPVDashboard & MonteCarloHistogram — disconnected |
-| `frontend/src/components/gnn/*` | `utils/api.ts` | `GNNPrediction.tsx` & duplicate `GNNPrediction_Fixed.tsx` — disconnected |
-| `frontend/src/components/prediction/*` | `store/predictionStore.ts` | Duplicate prediction sliders/SHAP/gauge/waterfall — disconnected |
-| `frontend/src/components/risk/*` | `hooks/useSocket.ts`, `store/financialStore.ts` | TornadoChart — disconnected |
-| `frontend/src/components/smiles/*` | `utils/api.ts` | `SMILESInput.tsx` & duplicate `SMILESInput_Fixed.tsx` — disconnected |
-| `frontend/src/components/therapeutic/*` | `utils/api.ts` | TherapeuticAreas & TAComparison — disconnected |
-| `frontend/src/components/AIInsightsPanel.tsx` | `hooks/useInsights.ts` | Disconnected (no imports from pages) |
-| `frontend/src/hooks/useWebSocket.ts`, `usePrediction.ts`, `useMarketData.ts`, `useAdminData.ts` | `safeApi.ts` / `services/api.ts` | Zero imports anywhere in repo |
+| Section / Control | Before (Baseline Audit) | After (Current Implementation) | Persistence / Auth | Evidence & Test | Status |
+|---|---|---|---|---|---|
+| Overview, Users & Roles, Audit Events, Contact & Subscriptions | 30s `setInterval` polling against Express in-memory routes; 8 TS errors; fake/empty session & rollback controls | Replaced with explicit-refresh authorized Supabase RPCs (`admin_workspace_overview()`, `admin_list_profiles()`), `public.audit_events` SELECT, and `public.contact_subscriptions` SELECT (showing `email_status` & unsubscribe state). Fail-closed `role !== 'admin'` guard. No `setInterval` polling | Supabase RLS + `app_private.is_admin()` (`SECURITY DEFINER`, `SET search_path = ''`) | `frontend/src/pages/AdminDashboard.tsx`, `supabase/migrations/20261223000006_planning_crud_and_intake.sql`, `tests/supabase-migrations.test.mjs`, `tests/feature-wiring.test.mjs` | **wired (live Supabase execution pending)** |
+| ML Models, Retrain, Drift, Calibration, Rollback | Static Express rows + mock toast actions | Explicitly marked **Pending** in dedicated tab; no active retrain/rollback controls; cites unverified `model_metadata.json` and quarantined `*.joblib` artifacts | Pending Python ML hosting | `frontend/src/pages/AdminDashboard.tsx` | **honest availability (pending)** |
+| Unrouted admin pages (`AdminAnalyticsPage`, `AdminControlsPage`, `AdminDashboardPage`) | Duplicate / unrouted files in `frontend/src/pages/` | Left unrouted (`App.tsx` redirects legacy admin URLs to `/admin-site`) | N/A | `frontend/src/App.tsx` | **duplicate (unused)** |
 
-## 3. Backend Route Groups & Services
+---
 
-| Service / File | Routes | Persistence / Deps | Status |
+## 4. Disconnected Scientific & Legacy Modules (All Pending Separate Python Hosting)
+
+| Module / Path | Dependency & Provenance | Validation Status | Current Status |
 |---|---|---|---|
-| `node-backend/src/app.js` (`/health`, `/api/strategies`, `/api/analysis`, `/api/contact`, `/api/unsubscribe`) | 5 original routes | Optional `pg` (`nexus_contacts`), optional Resend/SendGrid | working when DB injected; **5 tests fail** due to Turn 1 `dbAvailable=false` default |
-| `node-backend/src/app.js` (Auth + Turn 1 mock routes) | `/api/auth/*`, `/api/v1/auth/*`, `/api/predict*`, `/api/counterfactual`, `/api/history`, `/api/stats`, `/api/scenarios*`, `/api/financial/*`, `/api/strategy/*`, `/admin/*` | In-memory `Map`/arrays + `mockData.js` | temporary mock/in-memory (replace with Supabase) |
-| Root `app.py` | ~120+ Flask routes (incl. `/api/v1/*`, `/admin/*`, `/auth/mfa/*`, `/predict*`, `/data/*`, `/jobs/*`) | Python/Flask/SocketIO/Celery/Redis/Postgres/`*.joblib` | externally blocked (no `pip3`/Redis/Postgres; untrusted `*.joblib`) |
-| Root `api.py`, `api_52332.py`, `app_52332.py` | Alternate Flask entry points (`debug=True`, open CORS) | Python/Flask | duplicate / externally blocked |
-| `backend/api.py`, `backend/api_52332.py` | Alternate Flask APIs (`SKIP_AUTH_FOR_TESTS` bypass in `backend/api.py:385`) | Python/Flask | duplicate / externally blocked |
-| `backend/blueprints/auth.py` | 10 routes | All `501 Not implemented` | disconnected (stub) |
-| `backend/blueprints/finance.py` | 6 routes | All `501 Not implemented` | disconnected (stub) |
-| `backend/blueprints/governance.py` | 7 routes | All `501 Not implemented` | disconnected (stub) |
-| `backend/blueprints/history.py` | 7 routes | All `501 Not implemented` | disconnected (stub) |
-| `backend/blueprints/integrations.py` | 14 routes | All `501 Not implemented` | disconnected (stub) |
-| `backend/blueprints/strategy.py` | 17 routes | All `501 Not implemented` | disconnected (stub) |
-| `backend/blueprints/prediction.py`, `predictions_v1.py`, `predictions_v2.py`, `similarity_v2.py`, `analytics_v2.py` | 14 routes | Python ML / vector store | externally blocked |
-| `alembic/versions/20260329_001_postgres_consolidation.py` | 9 tables | Missing `alembic.ini` & `env.py` | unverified (drift vs `database/init.sql`) |
-| `database/init.sql` | 9 tables (`sessions` instead of `role`/`mfa_*`) | PostgreSQL | unverified (drift vs Alembic & `node-backend`) |
-| `.github/workflows/ci.yml` | Backend pytest + Frontend lint/typecheck/build | Requires Postgres, Redis, removed `backend/requirements.txt` | externally blocked / failing on `typecheck` |
-| `render.yaml`, `docker-compose.yml`, `docker/*`, `nginx.conf`, `deploy.sh`, `run.sh`, `setup.sh`, `smoke_prod.ps1` | Legacy multi-service deployment | Out of sync (references Streamlit for Flask `app.py`, port 3000 Grafana collision, removed root `requirements.txt`, `{status:'healthy'}` mismatch) | unverified / externally blocked |
+| `frontend/src/components/chembl/*` | ChEMBL importer UI (`utils/api.ts`) | Unverified external API dependency | **pending / disconnected** |
+| `frontend/src/components/gnn/*` (`GNNPrediction.tsx`, `GNNPrediction_Fixed.tsx`) | Requires Python PyTorch/GNN service | Unverified | **pending / disconnected** |
+| `frontend/src/components/smiles/*` (`SMILESInput.tsx`, `SMILESInput_Fixed.tsx`) | Requires Python RDKit service | Unverified | **pending / disconnected** |
+| `frontend/src/components/therapeutic/*` | Legacy API (`utils/api.ts`) | Unverified | **pending / disconnected** |
+| `frontend/src/components/prediction/*`, `database/*`, `risk/TornadoChart`, `financial/NPVDashboard`, `AIInsightsPanel.tsx` | Legacy stores & `useSocket.ts` | Replaced in active UI or disconnected | **pending / disconnected** |
+| Root `app.py`, `api.py`, `api_52332.py`, `app_52332.py` | Flask, SocketIO, Celery, Redis, Postgres, untrusted `*.joblib` | Quarantined; not executed in Node container | **externally blocked (Python hosting required)** |
+| `backend/api.py`, `backend/api_52332.py` | Contains `SKIP_AUTH_FOR_TESTS` bypass — **must not deploy as-is** | Quarantined | **externally blocked / quarantined** |
+| `backend/blueprints/{auth,finance,governance,history,integrations,strategy}.py` | Stub `501 Not implemented` blueprints | Not implemented | **pending** |
+| `backend/blueprints/{prediction,predictions_v1,predictions_v2,similarity_v2,analytics_v2}.py` | Python ML / vector store | Unverified | **externally blocked (Python hosting required)** |
+| `model.joblib`, `ensemble.joblib`, `model_metadata.json` | ChEMBL declared (`n_train=126`, `n_test=32`, `trained_at=2026-03-21T07:43:30.564617`), reports `1.0` across all metrics | **Unverified** — requires independent holdout validation; binary joblib intentionally NOT loaded | **externally blocked / unverified** |
 
-## 4. Baseline Verification Results (Read-Only Stage)
+---
 
-| Check | Command | Exit Code | Actual Result |
+## 5. Deployment, Migrations & Verification Status
+
+| Check | Before | After | Status |
 |---|---|---|---|
-| Frontend lint | `npm run lint` | `0` | **PASS with warnings**: 0 errors, 2 warnings (`CompetitiveTab.tsx:77`, `FinancialDetailTab.tsx:194`) |
-| Frontend typecheck | `npm run typecheck` | `2` | **FAIL**: 17 TS errors (`safeApi.ts:68`, `AdminDashboard.tsx` x8, `services/api.ts` x8) |
-| Frontend production build | `npm run build` | `0` | **PASS** (from Turn 1, unchanged runtime code): Vite built 4,483 modules to `frontend/dist/` in 14.10s |
-| Node backend isolated tests | `npm test --workspace=node-backend` | `1` | **FAIL**: 9 passed, 5 failed out of 14 (Turn 1 changed `createApp` default `dbAvailable` from `true` to `false`) |
-| Python backend tests | `pytest backend` | N/A | **SKIPPED**: no `pip3`/Python deps installed, root `requirements*.txt` removed, and importing backend modules may load untrusted `*.joblib` artifacts |
-| Live DB / Supabase / Google OAuth / Email | N/A | N/A | **SKIPPED**: no Supabase project, credentials, or production connection permitted in this stage |
+| `npm run typecheck` | Exit `2` (17 TS errors) | Run in final verification gate below | Pending final run |
+| `npm run lint` | Exit `0` (2 warnings) | Run in final verification gate below | Pending final run |
+| `npm run build` | Exit `0` | Run in final verification gate below | Pending final run |
+| `npm test` (adapters, supabase, auth, financial, landing, wiring) | No tests existed | Covers 6 migrations (`000001`–`000006`), auth flows, NPV math/idempotency, landing intro, and feature wiring | Pending final run |
+| `npm test --workspace=node-backend` | Exit `1` (9 pass, 5 fail) | Includes contact validation + `provider_accepted` / `skipped_unconfigured` / `provider_rejected` tests | Pending final run |
+| Live Supabase RLS execution (`supabase/tests/rls_and_constraints.sql`) | Not run | No live Supabase credentials / `psql` / `supabase` CLI in container | **externally blocked (live env required)** |
+| Live SMTP / Resend / SendGrid email delivery | Not run | No email provider credentials configured in container | **externally blocked (provider setup required)** |
+| Python backend `pytest` & ML validation | Skipped | No Python ML deps / hosting; untrusted `*.joblib` not loaded | **externally blocked (Python hosting required)** |
+| CSV Export Formula Safety | Unescaped leading `=`, `+`, `-`, `@` | Escaped in `frontend/src/utils/export.ts` | **wired (code-verified)** |

@@ -1,276 +1,107 @@
-import { FormEvent, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { api } from '@/services/api'
-import { formatUserError, isUnauthorizedError } from '@/adapters'
 import { useAppStore } from '@/store'
-import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
-import { GlossaryTooltip } from '@/components/GlossaryTooltip'
-import { getConfidenceLabel } from '@/utils/confidence'
-import { DecisionRationale } from '@/components/DecisionRationale'
-
-function verdictClass(probability: number) {
-  if (probability >= 0.7) return 'bg-[#DCFCE7] text-[#166534]'
-  if (probability >= 0.4) return 'bg-[#FEF3C7] text-[#92400E]'
-  return 'bg-[#FEE2E2] text-[#991B1B]'
-}
 
 export function PredictTab() {
-  const navigate = useNavigate()
-  const features = useAppStore((s) => s.featuresA)
-  const setFeatureA = useAppStore((s) => s.setFeatureA)
-  const prediction = useAppStore((s) => s.prediction)
-  const setPrediction = useAppStore((s) => s.setPrediction)
-  const setCounterfactual = useAppStore((s) => s.setCounterfactual)
-  const compoundName = useAppStore((s) => s.compoundName)
-
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [counterfactualWarning, setCounterfactualWarning] = useState('')
-
-  const [formValues, setFormValues] = useState({
-    toxicity: String(features.toxicity),
-    bioavailability: String(features.bioavailability),
-    solubility: String(features.solubility),
-    binding: String(features.binding),
-    molecular_weight: String(features.molecular_weight),
-  })
-
-  const ciLow = prediction?.confidence_interval?.p10 ?? null
-  const ciHigh = prediction?.confidence_interval?.p90 ?? null
-  const confidence =
-    prediction && ciLow !== null && ciHigh !== null
-      ? getConfidenceLabel(Math.max(0, ciHigh - ciLow))
-      : null
-  const successPct = prediction ? (prediction.success_probability * 100).toFixed(1) : '—'
-  const primaryVerdict = prediction
-    ? prediction.success_probability >= 0.7
-      ? 'Strong Candidate'
-      : prediction.success_probability >= 0.4
-        ? 'Needs Optimization'
-        : 'High Risk'
-    : 'Not run yet'
-
-  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setLoading(true)
-    setError('')
-    setCounterfactualWarning('')
-
-    try {
-      const parsed = {
-        compound_name: compoundName,
-        toxicity: parseFloat(formValues.toxicity),
-        bioavailability: parseFloat(formValues.bioavailability),
-        solubility: parseFloat(formValues.solubility),
-        binding: parseFloat(formValues.binding),
-        molecular_weight: parseFloat(formValues.molecular_weight),
-      }
-
-      const invalidKey = (['toxicity', 'bioavailability', 'solubility', 'binding', 'molecular_weight'] as const).find(
-        (key) => !Number.isFinite(parsed[key]) || parsed[key] < 0 || parsed[key] > 1
-      )
-      if (invalidKey) {
-        setError(`Enter a valid number between 0 and 1 for ${invalidKey.replace('_', ' ')}.`)
-        return
-      }
-
-      const predictionResult = await api.predict(parsed)
-      setPrediction(predictionResult)
-
-      try {
-        const cf = await api.counterfactual({
-          toxicity: parsed.toxicity,
-          bioavailability: parsed.bioavailability,
-          solubility: parsed.solubility,
-          binding: parsed.binding,
-          molecular_weight: parsed.molecular_weight,
-          target_probability: 0.75,
-        })
-        setCounterfactual(cf)
-      } catch (cfError) {
-        setCounterfactual(null)
-        setCounterfactualWarning(formatUserError(cfError, 'Counterfactual guidance is unavailable right now.'))
-      }
-    } catch (err) {
-      if (isUnauthorizedError(err)) {
-        setError('Session expired. Please sign in again and retry prediction.')
-        navigate('/login', { replace: true })
-      } else {
-        setError(formatUserError(err, 'Prediction request failed.'))
-      }
-    } finally {
-      setLoading(false)
-    }
-  }
+  const setCurrentTab = useAppStore((s) => s.setCurrentTab)
 
   return (
     <section className="space-y-5">
-      <div className="pn-predict-hero card-p overflow-hidden">
-        <div className="pn-predict-orb" />
-        <div className="relative z-10 grid gap-5 lg:grid-cols-[1.3fr_0.7fr] lg:items-end">
-          <div className="space-y-3">
-            <p className="pn-predict-kicker">Decision Workspace</p>
-            <h2 className="pn-predict-title">Predict</h2>
-            <p className="pn-predict-copy">
-              Enter molecular properties and run the configured backend scoring service to inspect verdict, interval, and rationale.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-3 min-w-0">
-            <div className="pn-predict-stat">
-              <div className="pn-predict-stat-label">Prediction</div>
-              <div className="pn-predict-stat-value">{prediction ? `${successPct}%` : '—'}</div>
-            </div>
-            <div className="pn-predict-stat">
-              <div className="pn-predict-stat-label">Verdict</div>
-              <div className="pn-predict-stat-value pn-predict-stat-value--tight">{primaryVerdict}</div>
-            </div>
-            <div className="pn-predict-stat">
-              <div className="pn-predict-stat-label">Status</div>
-              <div className="pn-predict-stat-value pn-predict-stat-value--tight">
-                {loading ? 'Running' : prediction ? 'Returned' : 'Ready'}
-              </div>
-            </div>
-          </div>
-        </div>
+      <div className="pn-predict-hero card-p overflow-hidden space-y-3">
+        <p className="pn-predict-kicker">Availability Notice</p>
+        <h2 className="pn-predict-title">Predictive ML Scoring — Pending Separate Python Hosting</h2>
+        <p className="pn-predict-copy max-w-3xl">
+          Active prediction submission controls have been intentionally removed. No heuristic, mock, or LLM-simulated clinical predictions are served in place of a validated scientific model.
+        </p>
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[1.08fr_0.92fr]">
-        <form onSubmit={onSubmit} className="card-p space-y-5">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h3 className="font-display text-xl">Input Panel</h3>
-              <p className="text-sm text-ink-secondary">Tune normalized properties (0 to 1) and submit to run prediction.</p>
-            </div>
-            <span
-              className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${
-                prediction ? verdictClass(prediction.success_probability) : 'bg-surface-2 text-ink-secondary'
-              }`}
-            >
-              {loading ? 'Running model' : primaryVerdict}
-            </span>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <article className="card-p space-y-3">
+          <h3 className="font-display text-base">Why This Module Is Unavailable</h3>
+          <ul className="space-y-2 text-sm text-ink-secondary list-disc pl-5">
+            <li>
+              <strong className="text-ink-primary">Runtime dependency:</strong> Requires a separate Python service hosting Flask/FastAPI with scikit-learn, XGBoost/LightGBM, SHAP, and Redis/Celery workers.
+            </li>
+            <li>
+              <strong className="text-ink-primary">Artifact safety:</strong> Legacy serialized artifacts (<code>model.joblib</code>, <code>ensemble.joblib</code>) are intentionally not deserialized or loaded in this runtime.
+            </li>
+            <li>
+              <strong className="text-ink-primary">Express mock removed:</strong> Previously active <code>/api/predict</code> and <code>/api/counterfactual</code> handlers returned deterministic heuristics rather than trained ML inference and are no longer invoked here.
+            </li>
+          </ul>
+        </article>
+
+        <article className="card-p space-y-3">
+          <h3 className="font-display text-base">Recorded Metadata & Provenance (Unverified)</h3>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+            <dt className="text-ink-secondary">Metadata file</dt>
+            <dd className="font-mono text-xs">model_metadata.json</dd>
+            <dt className="text-ink-secondary">Declared data source</dt>
+            <dd>ChEMBL (lineage unverified)</dd>
+            <dt className="text-ink-secondary">Split sizes</dt>
+            <dd className="font-mono text-xs">n_train = 126, n_test = 32</dd>
+            <dt className="text-ink-secondary">Positive rate</dt>
+            <dd className="font-mono text-xs">0.329</dd>
+            <dt className="text-ink-secondary">Trained timestamp</dt>
+            <dd className="font-mono text-xs">2026-03-21T07:43:30.564617</dd>
+            <dt className="text-ink-secondary">Reported metrics</dt>
+            <dd className="font-mono text-xs text-amber-300">1.00 acc / 1.00 AUC / 1.00 F1 (unverified)</dd>
+          </dl>
+          <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+            Validation status: <strong>Unverified</strong>. Perfect 1.0 scores across every metric on a 32-sample test split indicate potential leakage or overfitting and require independent external holdout validation before clinical decision use.
           </div>
-
-          <div className="grid gap-3 md:grid-cols-2">
-            {(Object.keys(formValues) as Array<keyof typeof formValues>).map((key) => (
-              <label key={key} className="space-y-1">
-                <div className="text-xs uppercase tracking-[0.08em] text-ink-secondary">{key.replace('_', ' ')}</div>
-                <input
-                  className="input"
-                  placeholder="0.00"
-                  value={formValues[key]}
-                  onChange={(e) => {
-                    const value = e.target.value
-                    setFormValues((prev) => ({ ...prev, [key]: value }))
-                    const parsed = parseFloat(value)
-                    if (!Number.isNaN(parsed)) {
-                      setFeatureA(key, parsed)
-                    }
-                  }}
-                />
-              </label>
-            ))}
-          </div>
-
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <button
-              type="submit"
-              className="btn-primary inline-flex items-center justify-center gap-2 px-6 py-3 text-base disabled:opacity-70"
-              disabled={loading}
-            >
-              {loading ? 'Predicting...' : 'Run Prediction'}
-            </button>
-            <div className="text-sm text-ink-secondary">
-              Results are only shown after a verified server response.
-            </div>
-          </div>
-
-          {error ? (
-            <div role="alert" className="rounded-xl border border-state-fail/30 bg-state-fail/10 px-4 py-3 text-sm text-state-fail">
-              {error}
-            </div>
-          ) : null}
-          {counterfactualWarning ? (
-            <div role="status" className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">
-              {counterfactualWarning}
-            </div>
-          ) : null}
-        </form>
-
-        <div className="space-y-5">
-          {!prediction && !loading ? (
-            <div className="card-p space-y-2 border-dashed border-[rgba(148,163,184,0.24)]">
-              <div className="text-sm uppercase tracking-[0.12em] text-ink-secondary">Awaiting Prediction</div>
-              <p className="text-sm text-ink-secondary">
-                No local preview or synthetic score is displayed before running the backend model. Submit the form to request a real prediction.
-              </p>
-            </div>
-          ) : null}
-
-          {prediction ? (
-            <>
-              <div className="card-p pn-predict-result space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm uppercase tracking-[0.12em] text-ink-secondary">Prediction Result</div>
-                    <div className="text-3xl font-semibold leading-none">{successPct}%</div>
-                  </div>
-                  {confidence ? (
-                    <span
-                      className="inline-flex rounded-full px-3 py-1 text-xs font-medium"
-                      style={{ background: `${confidence.colorHex}1A`, color: confidence.colorHex }}
-                      title={confidence.description}
-                    >
-                      {confidence.label}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="text-sm text-ink-secondary">
-                  <GlossaryTooltip term="ci_width">Confidence interval</GlossaryTooltip>: {ciLow?.toFixed(2)} to {ciHigh?.toFixed(2)}
-                </div>
-
-                <div className="h-2 rounded-full bg-surface-2">
-                  <div
-                    className="h-2 rounded-full bg-gradient-to-r from-cyan-400 via-brand to-emerald-400 transition-all duration-500"
-                    style={{ width: `${Math.max(0, Math.min(100, prediction.success_probability * 100))}%` }}
-                  />
-                </div>
-
-                <span className={`inline-flex w-fit rounded-full px-3 py-1 text-xs font-medium ${verdictClass(prediction.success_probability)}`}>
-                  {primaryVerdict}
-                </span>
-
-                <div className="space-y-2 pt-1">
-                  <div className="text-xs uppercase tracking-[0.08em] text-ink-secondary">
-                    <GlossaryTooltip term="phase_pos">Phase probabilities</GlossaryTooltip>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-                    {Object.entries(prediction.phase_probabilities).slice(0, 4).map(([key, value]) => (
-                      <div key={key} className="rounded-xl border border-white/8 bg-white/5 px-3 py-3">
-                        <div className="text-xs text-ink-secondary capitalize">{key.replace(/_/g, ' ')}</div>
-                        <div className="font-mono text-base font-semibold">{Number(value).toFixed(1)}%</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-[1.25rem] border border-[rgba(99,102,241,0.30)] bg-[linear-gradient(180deg,rgba(99,102,241,0.10),rgba(15,23,42,0.72))] p-1 shadow-[0_0_0_1px_rgba(255,255,255,0.02),0_24px_80px_rgba(0,0,0,0.28)]">
-                <DecisionRationale shapBreakdown={prediction.shap_breakdown} score={prediction.success_probability} />
-              </div>
-            </>
-          ) : null}
-        </div>
+        </article>
       </div>
 
-      {loading ? (
-        <div className="grid gap-3 md:grid-cols-3">
-          <CardSkeleton />
-          <CardSkeleton />
-          <CardSkeleton />
+      <article className="card-p space-y-3">
+        <h3 className="font-display text-base">Preserved Source References (Pending Python Hosting)</h3>
+        <div className="overflow-auto">
+          <table className="w-full text-sm">
+            <thead className="text-xs uppercase text-ink-secondary">
+              <tr>
+                <th className="text-left py-2 pr-3">Module / File</th>
+                <th className="text-left pr-3">Scope</th>
+                <th className="text-left">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                { file: 'app.py', scope: 'Legacy Flask monolith prediction, SHAP, counterfactual, and MFA endpoints', status: 'Pending Python hosting' },
+                { file: 'backend/api.py', scope: 'Alternate Flask API entry point (contains test auth bypass flag — must not deploy)', status: 'Pending / quarantined' },
+                { file: 'backend/blueprints/prediction*.py', scope: 'Modular prediction v1/v2 blueprint routes', status: 'Pending Python hosting' },
+                { file: 'backend/blueprints/similarity_v2.py', scope: 'Molecular similarity & vector search', status: 'Pending Python hosting' },
+                { file: 'frontend/src/components/gnn/*', scope: 'Disconnected GNN prediction UI', status: 'Pending Python hosting' },
+                { file: 'frontend/src/components/chembl/*', scope: 'Disconnected ChEMBL data importer UI', status: 'Pending Python hosting' },
+                { file: 'frontend/src/components/smiles/*', scope: 'Disconnected SMILES input UI', status: 'Pending Python hosting' },
+              ].map((row) => (
+                <tr key={row.file} className="border-t border-white/10">
+                  <td className="py-2 pr-3 font-mono text-xs">{row.file}</td>
+                  <td className="pr-3 text-ink-secondary">{row.scope}</td>
+                  <td className="text-xs text-amber-300 whitespace-nowrap">{row.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      ) : null}
+      </article>
+
+      <div className="card-p flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-ink-secondary">
+          Ready-to-use persisted modules remain available while Python ML hosting is pending.
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-primary text-xs px-3 py-1.5" onClick={() => setCurrentTab('financial-planning')}>
+            Financial Planning →
+          </button>
+          <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('compare')}>
+            Compare Profiles
+          </button>
+          <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('risk-register')}>
+            Risk Register
+          </button>
+          <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('roadmap')}>
+            Roadmap
+          </button>
+        </div>
+      </div>
     </section>
   )
 }

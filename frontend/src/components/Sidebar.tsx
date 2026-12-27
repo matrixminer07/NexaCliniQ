@@ -12,34 +12,36 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
   {
     label: 'Prediction',
     items: [
-      { key: 'predict', label: 'Predict', isApiDriven: true },
-      { key: 'compare', label: 'Compare', isApiDriven: false },
+      { key: 'predict', label: 'Predict (Pending)', isApiDriven: false },
+      { key: 'compare', label: 'Compare', isApiDriven: true },
     ],
   },
   {
     label: 'Strategy',
     items: [
-      { key: 'executive-summary', label: 'Executive Summary', isApiDriven: true },
-      { key: 'market-sizing', label: 'Market sizing', isApiDriven: true },
+      { key: 'executive-summary', label: 'Workspace Summary', isApiDriven: true },
       { key: 'risk-register', label: 'Risk register', isApiDriven: true },
       { key: 'roadmap', label: 'Roadmap', isApiDriven: true },
-      { key: 'regulatory', label: 'Regulatory', isApiDriven: false },
-      { key: 'partnerships', label: 'Partnerships', isApiDriven: false },
-      { key: 'strategy', label: 'Strategy', isApiDriven: false },
+      { key: 'market-sizing', label: 'Market sizing (Ref)', isApiDriven: false },
+      { key: 'regulatory', label: 'Regulatory (Ref)', isApiDriven: false },
+      { key: 'partnerships', label: 'Partnerships (Ref)', isApiDriven: false },
+      { key: 'strategy', label: 'Strategy (Ref)', isApiDriven: false },
     ],
   },
   {
     label: 'Economics',
     items: [
-      { key: 'financial', label: 'Budget', isApiDriven: false },
-      { key: 'financial-detail', label: 'Financial detail', isApiDriven: true },
-      { key: 'pipeline', label: 'Pipeline', isApiDriven: false },
+      { key: 'financial-planning', label: 'Financial Planning', isApiDriven: true },
+      { key: 'financial', label: 'Budget (Ref)', isApiDriven: false },
+      { key: 'financial-detail', label: 'Financial detail (Ref)', isApiDriven: false },
+      { key: 'pipeline', label: 'Pipeline (Ref)', isApiDriven: false },
     ],
   },
   {
     label: 'Records',
     items: [
-      { key: 'history', label: 'History', isApiDriven: true },
+      { key: 'scenarios', label: 'Saved Scenarios', isApiDriven: true },
+      { key: 'history', label: 'History & Reports', isApiDriven: true },
     ],
   },
 ]

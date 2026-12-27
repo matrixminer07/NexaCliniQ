@@ -1,79 +1,65 @@
-const AUTH_USER_KEY = 'pharma_nexus_auth_user'
-const AUTH_REFRESH_TOKEN_KEY = 'pharma_nexus_auth_refresh_token'
-const AUTH_ACCESS_TOKEN_KEY = 'pharma_nexus_auth_access_token'
-let accessTokenMemory: string | null = null
-let refreshTokenMemory: string | null = null
+import type { AppRole } from '@/types/supabase'
+
+const LEGACY_SESSION_KEYS = [
+  'pharma_nexus_auth_user',
+  'pharma_nexus_auth_access_token',
+] as const
+
+const LEGACY_LOCAL_KEYS = [
+  'pharma_nexus_auth_refresh_token',
+] as const
+
+let currentAccessTokenMemory: string | null = null
 
 export type AuthUser = {
-  id?: string
+  id: string
   email: string
+  emailVerified: boolean
   name?: string
+  organization?: string | null
+  jobTitle?: string | null
   picture?: string
-  role?: 'admin' | 'researcher' | 'viewer'
+  role: AppRole | null
 }
 
-export function setAuthSession(token: string, user: AuthUser, refreshToken?: string | null) {
-  accessTokenMemory = token
-  sessionStorage.setItem(AUTH_ACCESS_TOKEN_KEY, token)
-  sessionStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
-  if (typeof refreshToken === 'string' && refreshToken) {
-    refreshTokenMemory = refreshToken
-    localStorage.setItem(AUTH_REFRESH_TOKEN_KEY, refreshToken)
-  }
-}
-
-export function clearAuthSession() {
-  accessTokenMemory = null
-  refreshTokenMemory = null
-  sessionStorage.removeItem(AUTH_ACCESS_TOKEN_KEY)
-  sessionStorage.removeItem(AUTH_USER_KEY)
-  localStorage.removeItem(AUTH_REFRESH_TOKEN_KEY)
-}
-
-export function getAuthToken() {
-  if (accessTokenMemory) return accessTokenMemory
-  const stored = sessionStorage.getItem(AUTH_ACCESS_TOKEN_KEY)
-  if (!stored) return null
-  accessTokenMemory = stored
-  return stored
-}
-
-export function setAccessToken(token: string | null) {
-  accessTokenMemory = token
-  if (token) {
-    sessionStorage.setItem(AUTH_ACCESS_TOKEN_KEY, token)
-  } else {
-    sessionStorage.removeItem(AUTH_ACCESS_TOKEN_KEY)
-  }
-}
-
-export function setRefreshToken(token: string | null) {
-  refreshTokenMemory = token
-  if (token) {
-    localStorage.setItem(AUTH_REFRESH_TOKEN_KEY, token)
-  } else {
-    localStorage.removeItem(AUTH_REFRESH_TOKEN_KEY)
-  }
-}
-
-export function getRefreshToken() {
-  if (refreshTokenMemory) return refreshTokenMemory
-  const stored = localStorage.getItem(AUTH_REFRESH_TOKEN_KEY)
-  if (!stored) return null
-  refreshTokenMemory = stored
-  return stored
-}
-
-export function isAuthenticated() {
-  return Boolean(accessTokenMemory)
-}
-
-export function getAuthenticatedUser() {
-  const raw = sessionStorage.getItem(AUTH_USER_KEY)
-  if (!raw) return null
+/**
+ * Removes any legacy duplicate token/user keys written by older builds.
+ * Supabase owns session storage exclusively via the singleton client.
+ */
+export function clearLegacyAuthStorage(): void {
   try {
-    return JSON.parse(raw) as AuthUser
+    for (const key of LEGACY_SESSION_KEYS) {
+      sessionStorage.removeItem(key)
+    }
   } catch {
-    return null
+    // Ignore storage access errors in restricted browsing contexts.
   }
+  try {
+    for (const key of LEGACY_LOCAL_KEYS) {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
+}
+
+/**
+ * Updates the in-memory access token mirror maintained solely by AuthProvider
+ * for synchronous HTTP client header attachment. Never persists to Web Storage.
+ */
+export function bindAccessToken(token: string | null): void {
+  currentAccessTokenMemory = token && token.trim().length > 0 ? token.trim() : null
+}
+
+export function getAuthToken(): string | null {
+  return currentAccessTokenMemory
+}
+
+export function clearAuthSession(): void {
+  currentAccessTokenMemory = null
+  clearLegacyAuthStorage()
+}
+
+export function isAuthenticated(): boolean {
+  return Boolean(currentAccessTokenMemory)
 }

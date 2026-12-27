@@ -394,9 +394,17 @@ export function createHttpClient(options: HttpClientOptions) {
     }
   }
 
+  function cancelAll(): void {
+    for (const controller of inflightByKey.values()) {
+      controller.abort()
+    }
+    inflightByKey.clear()
+  }
+
   return {
     request,
     cancelByKey,
+    cancelAll,
     get<T>(path: string, schema?: ZodType<T>, opts: Omit<RequestOptions<T>, 'method' | 'path' | 'schema'> = {}) {
       return request<T>({ ...opts, method: 'GET', path, schema })
     },

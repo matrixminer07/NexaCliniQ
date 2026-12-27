@@ -8,13 +8,17 @@
     "node-backend"
   ],
   "scripts": {
-    "dev": "npm run build --workspace=frontend && node node-backend/src/index.js",
+    "dev": "node -e \"const fs=require('fs'),{execSync}=require('child_process');const hasVite=fs.existsSync('node_modules/.bin/vite')||fs.existsSync('frontend/node_modules/.bin/vite');const hasExpress=fs.existsSync('node_modules/express')||fs.existsSync('node-backend/node_modules/express');if(!hasVite||!hasExpress)execSync('npm ci',{stdio:'inherit'});\" && npm run build --workspace=frontend && node node-backend/src/index.js",
     "build": "npm run build --workspace=frontend",
     "start": "node node-backend/src/index.js",
     "typecheck": "npm run typecheck --workspace=frontend",
     "lint": "npm run lint --workspace=frontend",
     "test:adapters": "node --test tests/adapters.test.mjs",
     "test:supabase": "node --test tests/supabase-migrations.test.mjs",
-    "test": "npm run test:adapters && npm run test:supabase"
+    "test:auth": "node --test tests/auth-flows.test.mjs",
+    "test:financial": "node --test tests/financial-planning.test.mjs",
+    "test:landing": "node --test tests/landing-intro.test.mjs",
+    "test:wiring": "node --test tests/feature-wiring.test.mjs",
+    "test": "npm run test:adapters && npm run test:supabase && npm run test:auth && npm run test:financial && npm run test:landing && npm run test:wiring"
   }
 }

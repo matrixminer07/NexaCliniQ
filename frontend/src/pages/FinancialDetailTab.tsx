@@ -76,6 +76,9 @@ export const FinancialDetailTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
+        Example company financial template — kept separate from your persisted, server-calculated NPV scenarios in <strong>Financial Planning</strong>.
+      </div>
       <DataStateBanner
         status={state.status}
         error={state.error}

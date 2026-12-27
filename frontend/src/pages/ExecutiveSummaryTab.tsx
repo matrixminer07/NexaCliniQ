@@ -1,35 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { api, type ExecutiveSummaryData } from '@/services/api'
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { supabase } from '@/lib/supabaseClient'
 import {
   AdapterError,
   createInitialLoadState,
+  createPlanningWorkspaceAdapter,
   isUnauthorizedError,
   type LoadState,
+  type WorkspaceSummaryCounts,
 } from '@/adapters'
 import { DarkTooltip } from '@/components/DarkTooltip'
 import { DataStateBanner } from '@/components/DataStateBanner'
 import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
+import { useAppStore } from '@/store'
 
 export function ExecutiveSummaryTab() {
   const navigate = useNavigate()
-  const [state, setState] = useState<LoadState<ExecutiveSummaryData>>(() =>
-    createInitialLoadState<ExecutiveSummaryData>()
+  const setCurrentTab = useAppStore((s) => s.setCurrentTab)
+  const adapter = useMemo(() => createPlanningWorkspaceAdapter(supabase), [])
+  const [state, setState] = useState<LoadState<WorkspaceSummaryCounts>>(() =>
+    createInitialLoadState<WorkspaceSummaryCounts>()
   )
-  const latestDataRef = useRef<{ data: ExecutiveSummaryData; updatedAt: number } | null>(null)
+  const latestRef = useRef<{ data: WorkspaceSummaryCounts; updatedAt: number } | null>(null)
 
   const load = useCallback(async () => {
-    setState((prev) => ({
-      ...prev,
-      status: 'loading',
-      error: null,
-    }))
-
+    setState((prev) => ({ ...prev, status: 'loading', error: null }))
     try {
-      const response = await api.executiveSummaryData()
+      const response = await adapter.getWorkspaceSummary()
       const now = Date.now()
-      latestDataRef.current = { data: response, updatedAt: now }
+      latestRef.current = { data: response, updatedAt: now }
       setState({
         status: 'success',
         data: response,
@@ -40,78 +40,63 @@ export function ExecutiveSummaryTab() {
       const adapterError =
         error instanceof AdapterError
           ? error
-          : new AdapterError({ kind: 'network', message: 'Unable to load executive summary.' })
-      if (adapterError.kind === 'aborted') {
-        return
-      }
+          : new AdapterError({ kind: 'server', message: 'Unable to load workspace summary.' })
       if (isUnauthorizedError(adapterError)) {
-        setState({
-          status: 'unauthorized',
-          data: null,
-          error: adapterError,
-          lastUpdatedAt: null,
-        })
+        setState({ status: 'unauthorized', data: null, error: adapterError, lastUpdatedAt: null })
         return
       }
-      const cached = latestDataRef.current
-      if (cached) {
+      if (latestRef.current) {
         setState({
           status: 'stale',
-          data: cached.data,
+          data: latestRef.current.data,
           error: adapterError,
-          lastUpdatedAt: cached.updatedAt,
+          lastUpdatedAt: latestRef.current.updatedAt,
         })
         return
       }
-      setState({
-        status: 'error',
-        data: null,
-        error: adapterError,
-        lastUpdatedAt: null,
-      })
+      setState({ status: 'error', data: null, error: adapterError, lastUpdatedAt: null })
     }
-  }, [])
+  }, [adapter])
 
   useEffect(() => {
     void load()
-    return () => {
-      api.cancel('data:executive-summary')
-    }
   }, [load])
 
   const data = state.data
 
-  const verdictData = useMemo(() => {
+  const chartData = useMemo(() => {
     if (!data) return []
     return [
-      { name: 'Ready', value: data.verdict_breakdown.PASS, color: '#00C896' },
-      { name: 'Almost there', value: data.verdict_breakdown.CAUTION, color: '#F5A623' },
-      { name: 'Needs work', value: data.verdict_breakdown.FAIL, color: '#FF6B6B' },
+      { name: 'Projects', count: data.projects, color: '#4DA6FF' },
+      { name: 'Scenarios', count: data.scenarios, color: '#00C896' },
+      { name: 'Revisions', count: data.revisions, color: '#7F77DD' },
+      { name: 'Reports', count: data.reports, color: '#F5A623' },
+      { name: 'Risks', count: data.risks_total, color: '#FF6B6B' },
+      { name: 'Milestones', count: data.milestones_total, color: '#22D3EE' },
+      { name: 'Comparisons', count: data.comparisons, color: '#A3E635' },
     ]
   }, [data])
 
-  const cards = useMemo(() => {
-    if (!data) return []
-    return [
-      { label: 'Compounds analysed', value: data.compounds_in_pipeline.toLocaleString(), sub: 'total predictions' },
-      { label: 'Pass rate', value: `${data.pass_rate.toFixed(1)}%`, sub: 'compounds cleared' },
-      { label: 'Avg success prob.', value: `${(data.average_probability * 100).toFixed(1)}%`, sub: 'model output' },
-      { label: 'AI time advantage', value: `${data.ai_advantage_years}yr`, sub: 'faster than traditional' },
-    ]
-  }, [data])
-
-  const hasAnyPredictions =
-    data !== null &&
-    (data.total_predictions > 0 ||
-      data.verdict_breakdown.PASS > 0 ||
-      data.verdict_breakdown.CAUTION > 0 ||
-      data.verdict_breakdown.FAIL > 0 ||
-      data.daily_trend.length > 0)
+  const totalRecords = data
+    ? data.projects +
+      data.scenarios +
+      data.revisions +
+      data.reports +
+      data.risks_total +
+      data.milestones_total +
+      data.comparisons +
+      data.verified_runs
+    : 0
 
   return (
     <section className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div className="text-sm text-ink-secondary">Executive KPI overview from live API responses.</div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-display text-lg">Workspace Summary</h2>
+          <p className="text-sm text-ink-secondary">
+            Real authorized counts from your Supabase workspace — kept strictly separate from illustrative company planning templates.
+          </p>
+        </div>
         <button
           type="button"
           className="btn-ghost"
@@ -142,80 +127,64 @@ export function ExecutiveSummaryTab() {
 
       {data ? (
         <>
-          {!hasAnyPredictions ? (
+          {totalRecords === 0 ? (
             <div className="rounded-xl border border-line bg-surface-1 px-4 py-3 text-xs text-ink-secondary">
-              Zero predictions recorded so far. Legitimate zero metrics are shown below.
+              Your workspace has zero persisted records yet. Legitimate zero counts are shown below — no demo numbers are injected.
             </div>
           ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {cards.map((card) => (
+            {[
+              { label: 'Projects', value: data.projects, sub: 'active & archived', tab: 'financial-planning' as const },
+              { label: 'Financial Scenarios', value: data.scenarios, sub: `${data.revisions} immutable revisions`, tab: 'financial-planning' as const },
+              { label: 'Saved Reports', value: data.reports, sub: 'private storage metadata', tab: 'history' as const },
+              { label: 'Open Risks', value: data.risks_open, sub: `${data.risks_high} high severity`, tab: 'risk-register' as const },
+              { label: 'Roadmap Milestones', value: data.milestones_total, sub: `${data.milestones_completed} completed`, tab: 'roadmap' as const },
+              { label: 'Saved Comparisons', value: data.comparisons, sub: 'compound A/B profiles', tab: 'compare' as const },
+              { label: 'Verified Runs', value: data.verified_runs, sub: 'trusted server results', tab: 'history' as const },
+              { label: 'Last Synced (UTC)', value: data.generated_at_utc.slice(11, 19), sub: data.generated_at_utc.slice(0, 10), tab: null },
+            ].map((card) => (
               <div
                 key={card.label}
-                style={{
-                  background: '#162220',
-                  border: '1px solid rgba(0,200,150,0.15)',
-                  borderRadius: 16,
-                  padding: 16,
-                  opacity: state.status === 'loading' ? 0.75 : 1,
-                }}
+                className="rounded-2xl border border-[rgba(0,200,150,0.15)] bg-[#162220] p-4"
               >
-                <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, color: '#506860', marginBottom: 6 }}>
-                  {card.label}
+                <div className="text-[11px] uppercase tracking-wider text-[#506860] mb-1.5">{card.label}</div>
+                <div className="font-mono text-2xl font-bold text-[#E8F5F2]">{card.value}</div>
+                <div className="flex items-center justify-between gap-2 mt-1">
+                  <span className="text-xs text-[#8BA89F]">{card.sub}</span>
+                  {card.tab ? (
+                    <button
+                      type="button"
+                      className="text-[11px] text-[#00C896] hover:underline"
+                      onClick={() => setCurrentTab(card.tab)}
+                    >
+                      Open →
+                    </button>
+                  ) : null}
                 </div>
-                <div style={{ fontSize: 28, fontWeight: 700, color: '#E8F5F2', fontFamily: 'IBM Plex Mono' }}>{card.value}</div>
-                <div style={{ fontSize: 12, color: '#8BA89F', marginTop: 4 }}>{card.sub}</div>
               </div>
             ))}
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div style={{ background: '#162220', border: '1px solid rgba(0,200,150,0.15)', borderRadius: 16, padding: 16 }}>
-              <h3 style={{ fontSize: 15, fontWeight: 600, color: '#E8F5F2', marginBottom: 12 }}>Daily prediction volume</h3>
-              {data.daily_trend.length === 0 ? (
-                <div className="flex h-[220px] items-center justify-center text-sm text-ink-secondary">
-                  No daily prediction entries yet.
-                </div>
-              ) : (
-                <ResponsiveContainer width="100%" height={220}>
-                  <LineChart data={data.daily_trend}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,200,150,0.08)" />
-                    <XAxis dataKey="date" tick={{ fill: '#8BA89F', fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fill: '#8BA89F', fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <Tooltip content={<DarkTooltip />} />
-                    <Line type="monotone" dataKey="count" stroke="#00C896" strokeWidth={2} dot={{ r: 3, fill: '#00C896' }} name="Predictions" />
-                  </LineChart>
-                </ResponsiveContainer>
-              )}
-            </div>
-
-            <div style={{ background: '#162220', border: '1px solid rgba(0,200,150,0.15)', borderRadius: 16, padding: 16 }}>
-              <h3 style={{ fontSize: 15, fontWeight: 600, color: '#E8F5F2', marginBottom: 12 }}>Verdict distribution</h3>
-              <ResponsiveContainer width="100%" height={220}>
-                <BarChart data={verdictData} layout="vertical">
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,200,150,0.08)" horizontal={false} />
-                  <XAxis type="number" tick={{ fill: '#8BA89F', fontSize: 11 }} axisLine={false} tickLine={false} />
-                  <YAxis type="category" dataKey="name" tick={{ fill: '#8BA89F', fontSize: 11 }} axisLine={false} tickLine={false} width={90} />
-                  <Tooltip content={<DarkTooltip />} />
-                  <Bar dataKey="value" radius={[0, 6, 6, 0]} name="Count">
-                    {verdictData.map((entry) => (
-                      <Cell key={entry.name} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+          <div className="rounded-2xl border border-[rgba(0,200,150,0.15)] bg-[#162220] p-4">
+            <h3 className="text-[15px] font-semibold text-[#E8F5F2] mb-3">Saved Workspace Records by Module</h3>
+            <ResponsiveContainer width="100%" height={240}>
+              <BarChart data={chartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,200,150,0.08)" />
+                <XAxis dataKey="name" tick={{ fill: '#8BA89F', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fill: '#8BA89F', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <Tooltip content={<DarkTooltip />} />
+                <Bar dataKey="count" radius={[6, 6, 0, 0]} name="Records">
+                  {chartData.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
           </div>
 
-          <div className="grid md:grid-cols-2 gap-3">
-            <div className="card-p">
-              <div className="text-xs uppercase tracking-[0.12em] text-ink-secondary">AI Cost Savings</div>
-              <div className="text-2xl font-semibold mt-1">{data.ai_cost_saving_pct}%</div>
-            </div>
-            <div className="card-p">
-              <div className="text-xs uppercase tracking-[0.12em] text-ink-secondary">Model Accuracy</div>
-              <div className="text-2xl font-semibold mt-1">{(data.model_accuracy * 100).toFixed(1)}%</div>
-            </div>
+          <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+            ML prediction metrics (accuracy, pass rate, and AI time-advantage estimates) are intentionally omitted here until a validated Python ML service is hosted and connected.
           </div>
         </>
       ) : null}

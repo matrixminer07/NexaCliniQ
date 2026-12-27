@@ -276,7 +276,7 @@ BEGIN
 
   INSERT INTO app_private.user_roles AS ur (user_id, role, granted_by, granted_at, updated_at, reason)
   VALUES (p_target_user_id, p_role, p_granted_by, v_now, v_now, p_reason)
-  ON CONFLICT (user_id) DO UPDATE
+  ON CONFLICT ON CONSTRAINT user_roles_pkey DO UPDATE
     SET role = EXCLUDED.role,
         granted_by = EXCLUDED.granted_by,
         granted_at = v_now,

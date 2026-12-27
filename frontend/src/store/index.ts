@@ -35,6 +35,7 @@ interface AppState {
   passRate: number | null
   yearsSaved: number | null
   setLiveMetrics: (values: { totalAnalysed: number | null; passRate: number | null; yearsSaved: number | null }) => void
+  resetPrivateState: () => void
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -63,4 +64,19 @@ export const useAppStore = create<AppState>((set) => ({
   passRate: null,
   yearsSaved: null,
   setLiveMetrics: (values) => set(values),
+  resetPrivateState: () =>
+    set({
+      currentTab: 'compare',
+      compoundName: 'Compound A',
+      smiles: '',
+      therapeuticArea: 'oncology',
+      targetProbability: 0.75,
+      featuresA: defaultFeatures,
+      featuresB: { ...defaultFeatures, toxicity: 0.45, binding: 0.65 },
+      prediction: null,
+      counterfactual: null,
+      totalAnalysed: null,
+      passRate: null,
+      yearsSaved: null,
+    }),
 }))

@@ -2,442 +2,99 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { AdminPanelLayout } from '@/components/admin/AdminPanelLayout'
 import { StatCard } from '@/components/admin/StatCard'
-import { HealthStrip } from '@/components/admin/HealthStrip'
-import { HeatmapGrid } from '@/components/admin/HeatmapGrid'
-import { UserTable } from '@/components/admin/UserTable'
-import { ModelVersionTable } from '@/components/admin/ModelVersionTable'
-import { AuditLogTable } from '@/components/admin/AuditLogTable'
-import { DriftMonitor } from '@/components/admin/DriftMonitor'
-import { ActiveLearningQueue } from '@/components/admin/ActiveLearningQueue'
-import { SessionTable } from '@/components/admin/SessionTable'
-import { CalibrationChart } from '@/components/admin/CalibrationChart'
 import { ToastContainer } from '@/components/admin/ToastContainer'
 import { useAuth } from '@/contexts/AuthContext'
 import { useToast, type ToastItem } from '@/hooks/useToast'
-import { api, type AdminAnalyticsStats } from '@/services/api'
+import { supabase } from '@/lib/supabaseClient'
+import {
+  createPlanningWorkspaceAdapter,
+  formatUserError,
+  type AdminAuditEvent,
+  type AdminOverview,
+  type AdminProfileRow,
+  type AdminSubscriptionRow,
+} from '@/adapters'
 
-type AdminUser = {
-  id: string
-  email: string
-  name: string
-  role: 'admin' | 'researcher' | 'viewer'
-  status?: 'active' | 'suspended'
-  mfa_enabled?: boolean
-  created_at?: string
-  last_login?: string | null
-  predictions_run?: number
-}
-
-type AuditItem = {
-  id: string
-  timestamp: string
-  method: string
-  path: string
-  status: number
-  request_id?: string | null
-}
-
-type DriftAlert = {
-  id: string
-  feature_name: string
-  kl_divergence: number
-  detected_at: string
-  acknowledged_by?: string
-}
-
-type ModelVersion = {
-  id?: string
-  version?: string
-  algorithm?: string
-  training_dataset_size?: number
-  val_auc?: number
-  val_f1?: number
-  val_brier?: number
-  created_at?: string
-  deployed?: boolean
-}
-
-type QueueItem = {
-  id: string
-  compound_id: string
-  predicted_probability: number
-  entropy: number
-  added_at: string
-}
-
-type SessionItem = {
-  token: string
-  user: string
-  email: string
-  role: string
-  created_at: string
-  expires_at: string
-  ip: string
-}
-
-type TrackingSummary = {
-  requestsLastHour: number
-  errorsLastHour: number
-  authFailures24h: number
-  errorRate24h: number
-  topEndpoints: Array<{ path: string; count: number; errors: number }>
-  statusMix: Array<{ label: string; value: number }>
-}
-
-type SectionKey = 'overview' | 'users' | 'models' | 'audit' | 'security'
+type SectionKey = 'overview' | 'users' | 'audit' | 'subscriptions' | 'models'
 
 const sectionTabs: Array<{ key: SectionKey; label: string }> = [
   { key: 'overview', label: 'Overview' },
-  { key: 'users', label: 'Users' },
-  { key: 'models', label: 'Models' },
-  { key: 'audit', label: 'Audit' },
-  { key: 'security', label: 'Security' },
+  { key: 'users', label: 'Users & Roles' },
+  { key: 'audit', label: 'Audit Events' },
+  { key: 'subscriptions', label: 'Contact & Subscriptions' },
+  { key: 'models', label: 'ML Models (Pending)' },
 ]
 
-function buildHeatmapCells(audit: AuditItem[]) {
-  const dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-  const slots = [0, 4, 8, 12, 16, 20]
-  const counts = new Map<string, number>()
-
-  for (const event of audit) {
-    const d = new Date(event.timestamp)
-    const jsDay = d.getDay()
-    const day = dayLabels[(jsDay + 6) % 7]
-    const hour = d.getHours()
-    const slot = slots.reduce((best, candidate) => (Math.abs(candidate - hour) < Math.abs(best - hour) ? candidate : best), 0)
-    const key = `${day}-${slot}`
-    counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
-
-  return dayLabels.flatMap((day) =>
-    slots.map((slot) => ({
-      day,
-      hour: String(slot).padStart(2, '0'),
-      count: counts.get(`${day}-${slot}`) ?? 0,
-    }))
-  )
-}
-
-type DriftPoint = { day: string; [key: string]: number | string }
-
-function buildDriftTrend(alerts: DriftAlert[]): DriftPoint[] {
-  const features = ['toxicity', 'bioavailability', 'solubility', 'binding', 'molecular_weight']
-  const days = Array.from({ length: 7 }).map((_, idx) => {
-    const d = new Date()
-    d.setDate(d.getDate() - (6 - idx))
-    return {
-      day: d.toLocaleDateString('en-IN', { month: 'short', day: '2-digit' }),
-      dateKey: d.toISOString().slice(0, 10),
-    }
-  })
-
-  return days.map((dayMeta) => {
-    const dayAlerts = alerts.filter((alert) => alert.detected_at.slice(0, 10) === dayMeta.dateKey)
-    const row: DriftPoint = { day: dayMeta.day }
-    for (const feature of features) {
-      const found = dayAlerts.find((alert) => alert.feature_name === feature)
-      row[feature] = Number((found?.kl_divergence ?? 0).toFixed(4))
-    }
-    return row
-  })
-}
-
-function buildCalibrationPoints(stats: AdminAnalyticsStats | null): Array<{ predicted: number; actual: number }> {
-  const latest = stats?.latest_model
-  if (!latest || !Array.isArray(latest.calibration_points)) {
-    return []
-  }
-  return latest.calibration_points.filter(
-    (point): point is { predicted: number; actual: number } =>
-      Boolean(point) &&
-      typeof point === 'object' &&
-      typeof (point as { predicted?: unknown }).predicted === 'number' &&
-      typeof (point as { actual?: unknown }).actual === 'number'
-  )
-}
-
-function timeAgo(timestamp: number) {
-  const diff = Math.max(0, Date.now() - timestamp)
-  if (diff < 60_000) return 'just now'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
-  return `${Math.floor(diff / 3_600_000)}h ago`
-}
-
-function formatDelta(today: number, yesterday: number) {
-  if (!yesterday) {
-    return today > 0 ? '+100.0%' : '0.0%'
-  }
-  const pct = ((today - yesterday) / yesterday) * 100
-  const sign = pct >= 0 ? '+' : ''
-  return `${sign}${pct.toFixed(1)}%`
-}
-
-function computeTrackingSummary(auditRows: AuditItem[], stats: AdminAnalyticsStats | null): TrackingSummary {
-  const now = Date.now()
-  const oneHourAgo = now - 3_600_000
-  const oneDayAgo = now - 86_400_000
-
-  let requestsLastHour = 0
-  let errorsLastHour = 0
-  let authFailures24h = 0
-  const endpointMap = new Map<string, { count: number; errors: number }>()
-  const statusCounts = {
-    success2xx: 0,
-    warn4xx: 0,
-    fail5xx: 0,
-  }
-
-  for (const row of auditRows) {
-    const ts = new Date(row.timestamp).getTime()
-    const isRecentHour = Number.isFinite(ts) && ts >= oneHourAgo
-    const isRecentDay = Number.isFinite(ts) && ts >= oneDayAgo
-    const pathKey = row.path || 'unknown'
-    const status = Number(row.status)
-    const isError = status >= 500
-
-    if (isRecentHour) {
-      requestsLastHour += 1
-      if (isError) {
-        errorsLastHour += 1
-      }
-    }
-
-    if (isRecentDay && (status === 401 || status === 403)) {
-      authFailures24h += 1
-    }
-
-    const endpoint = endpointMap.get(pathKey) ?? { count: 0, errors: 0 }
-    endpoint.count += 1
-    if (status >= 400) {
-      endpoint.errors += 1
-    }
-    endpointMap.set(pathKey, endpoint)
-
-    if (status >= 500) {
-      statusCounts.fail5xx += 1
-    } else if (status >= 400) {
-      statusCounts.warn4xx += 1
-    } else {
-      statusCounts.success2xx += 1
-    }
-  }
-
-  const topEndpoints = [...endpointMap.entries()]
-    .map(([path, counts]) => ({ path, count: counts.count, errors: counts.errors }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5)
-
-  const auditTotal = stats?.audit_events_24h ?? auditRows.length
-  const anomalies = stats?.audit_anomalies_24h ?? statusCounts.warn4xx + statusCounts.fail5xx
-  const errorRate24h = auditTotal > 0 ? (anomalies / auditTotal) * 100 : 0
-
-  return {
-    requestsLastHour,
-    errorsLastHour,
-    authFailures24h,
-    errorRate24h,
-    topEndpoints,
-    statusMix: [
-      { label: '2xx', value: statusCounts.success2xx },
-      { label: '4xx', value: statusCounts.warn4xx },
-      { label: '5xx', value: statusCounts.fail5xx },
-    ],
-  }
-}
-
 export function AdminDashboard() {
-  const { user } = useAuth()
+  const { role } = useAuth()
+  const adapter = useMemo(() => createPlanningWorkspaceAdapter(supabase), [])
   const [section, setSection] = useState<SectionKey>('overview')
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const toast = useToast(setToasts)
 
-  const [stats, setStats] = useState<AdminAnalyticsStats | null>(null)
-  const [health, setHealth] = useState<Record<string, unknown> | null>(null)
-  const [users, setUsers] = useState<AdminUser[]>([])
-  const [usersTotal, setUsersTotal] = useState(0)
-  const [usersPage, setUsersPage] = useState(1)
-  const [auditRows, setAuditRows] = useState<AuditItem[]>([])
-  const [driftAlerts, setDriftAlerts] = useState<DriftAlert[]>([])
-  const [modelRows, setModelRows] = useState<ModelVersion[]>([])
-  const [queueRows, setQueueRows] = useState<QueueItem[]>([])
-  const [sessionRows, setSessionRows] = useState<SessionItem[]>([])
-
-  const [loading, setLoading] = useState({
-    overview: true,
-    users: true,
-    audit: true,
-    models: true,
-    security: true,
-  })
-  const [errors, setErrors] = useState({
-    overview: null as string | null,
-    users: null as string | null,
-    audit: null as string | null,
-    models: null as string | null,
-    security: null as string | null,
-  })
-  const [lastHealthAt, setLastHealthAt] = useState<number>(Date.now())
-
-  const refreshOverview = useCallback(async () => {
-    setLoading((prev) => ({ ...prev, overview: true }))
-    try {
-      const [statsRes, healthRes, modelAnalytics] = await Promise.all([
-        api.adminAnalyticsStats(),
-        api.adminSystemHealth(),
-        api.adminAnalyticsModels(),
-      ])
-      const alerts = (modelAnalytics.drift_alerts ?? []).map((item, idx) => ({
-        id: String((item.id as string | undefined) ?? `alert-${idx}`),
-        feature_name: String((item.feature_name as string | undefined) ?? 'toxicity'),
-        kl_divergence: Number(item.kl_divergence ?? 0),
-        detected_at: String((item.detected_at as string | undefined) ?? new Date().toISOString()),
-        acknowledged_by: item.acknowledged_by ? String(item.acknowledged_by) : undefined,
-      }))
-      setStats(statsRes)
-      setHealth(healthRes)
-      setDriftAlerts(alerts)
-      setLastHealthAt(Date.now())
-      setErrors((prev) => ({ ...prev, overview: null }))
-    } catch (error) {
-      setErrors((prev) => ({ ...prev, overview: error instanceof Error ? error.message : 'Failed to load overview' }))
-    } finally {
-      setLoading((prev) => ({ ...prev, overview: false }))
-    }
-  }, [])
-
-  const refreshUsers = useCallback(async () => {
-    setLoading((prev) => ({ ...prev, users: true }))
-    try {
-      const payload = await api.adminListUsers({ limit: 20, offset: (usersPage - 1) * 20 })
-      const normalized = payload.items.map((item) => ({
-        ...item,
-        status: 'active' as const,
-        predictions_run: 0,
-      }))
-      setUsers(normalized)
-      setUsersTotal(payload.total)
-      setErrors((prev) => ({ ...prev, users: null }))
-    } catch (error) {
-      setErrors((prev) => ({ ...prev, users: error instanceof Error ? error.message : 'Failed to load users' }))
-    } finally {
-      setLoading((prev) => ({ ...prev, users: false }))
-    }
-  }, [usersPage])
-
-  const refreshAudit = useCallback(async () => {
-    setLoading((prev) => ({ ...prev, audit: true }))
-    try {
-      const payload = await api.adminAuditLogs({ limit: 60, offset: 0 })
-      setAuditRows(payload.items)
-      setErrors((prev) => ({ ...prev, audit: null }))
-    } catch (error) {
-      setErrors((prev) => ({ ...prev, audit: error instanceof Error ? error.message : 'Failed to load audit logs' }))
-    } finally {
-      setLoading((prev) => ({ ...prev, audit: false }))
-    }
-  }, [])
-
-  const refreshModels = useCallback(async () => {
-    setLoading((prev) => ({ ...prev, models: true }))
-    try {
-      const payload = await api.adminControlsModels(20)
-      const rows = payload.items.map((item) => ({
-        id: String(item.id ?? item.version ?? 'unknown'),
-        version: String(item.version ?? item.id ?? '-'),
-        algorithm: item.algorithm ? String(item.algorithm) : 'ensemble',
-        training_dataset_size: Number(item.training_dataset_size ?? 0),
-        val_auc: Number(item.val_auc ?? 0),
-        val_f1: Number(item.val_f1 ?? 0),
-        val_brier: Number(item.val_brier ?? 0),
-        created_at: item.created_at ? String(item.created_at) : undefined,
-        deployed: Boolean(item.deployed),
-      }))
-      setModelRows(rows)
-      setErrors((prev) => ({ ...prev, models: null }))
-    } catch (error) {
-      setErrors((prev) => ({ ...prev, models: error instanceof Error ? error.message : 'Failed to load models' }))
-    } finally {
-      setLoading((prev) => ({ ...prev, models: false }))
-    }
-  }, [])
-
-  const refreshSecurity = useCallback(async () => {
-    setLoading((prev) => ({ ...prev, security: true }))
-    try {
-      setQueueRows([])
-      setSessionRows([])
-      setErrors((prev) => ({ ...prev, security: null }))
-    } finally {
-      setLoading((prev) => ({ ...prev, security: false }))
-    }
-  }, [])
+  const [overview, setOverview] = useState<AdminOverview | null>(null)
+  const [profiles, setProfiles] = useState<AdminProfileRow[]>([])
+  const [auditEvents, setAuditEvents] = useState<AdminAuditEvent[]>([])
+  const [subscriptions, setSubscriptions] = useState<AdminSubscriptionRow[]>([])
+  const [loading, setLoading] = useState(false)
+  const [errors, setErrors] = useState<Partial<Record<'overview' | 'users' | 'audit' | 'subscriptions', string>>>({})
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshOverview(), refreshUsers(), refreshAudit(), refreshModels()])
-  }, [refreshOverview, refreshUsers, refreshAudit, refreshModels])
+    setLoading(true)
+    const [overviewRes, profilesRes, auditRes, subsRes] = await Promise.allSettled([
+      adapter.getAdminOverview(),
+      adapter.listAdminProfiles(50, 0),
+      adapter.listAdminAuditEvents(60),
+      adapter.listAdminSubscriptions(50),
+    ])
+
+    const nextErrors: Partial<Record<'overview' | 'users' | 'audit' | 'subscriptions', string>> = {}
+    if (overviewRes.status === 'fulfilled') {
+      setOverview(overviewRes.value)
+    } else {
+      nextErrors.overview = formatUserError(overviewRes.reason, 'Failed to load admin overview.')
+    }
+    if (profilesRes.status === 'fulfilled') {
+      setProfiles(profilesRes.value)
+    } else {
+      nextErrors.users = formatUserError(profilesRes.reason, 'Failed to load user profiles.')
+    }
+    if (auditRes.status === 'fulfilled') {
+      setAuditEvents(auditRes.value)
+    } else {
+      nextErrors.audit = formatUserError(auditRes.reason, 'Failed to load audit events.')
+    }
+    if (subsRes.status === 'fulfilled') {
+      setSubscriptions(subsRes.value)
+    } else {
+      nextErrors.subscriptions = formatUserError(subsRes.reason, 'Failed to load contact & subscription requests.')
+    }
+
+    setErrors(nextErrors)
+    setLoading(false)
+    if (Object.keys(nextErrors).length === 0) {
+      toast.success('Admin records refreshed from Supabase.')
+    }
+  }, [adapter, toast])
 
   useEffect(() => {
-    void refreshAll()
-  }, [refreshAll])
-
-  useEffect(() => {
-    void refreshSecurity()
-  }, [refreshSecurity])
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refreshOverview()
-    }, 30_000)
-    return () => window.clearInterval(timer)
-  }, [refreshOverview])
-
-  const heatmapCells = useMemo(() => buildHeatmapCells(auditRows), [auditRows])
-  const driftTrend = useMemo(() => buildDriftTrend(driftAlerts), [driftAlerts])
-  const calibrationPoints = useMemo(() => buildCalibrationPoints(stats), [stats])
-  const tracking = useMemo(() => computeTrackingSummary(auditRows, stats), [auditRows, stats])
-  const predictionDelta = useMemo(() => {
-    if (stats?.predictions_today === undefined || stats?.predictions_yesterday === undefined) {
-      return null
+    if (role === 'admin') {
+      void refreshAll()
     }
-    return formatDelta(stats.predictions_today, stats.predictions_yesterday)
-  }, [stats?.predictions_today, stats?.predictions_yesterday])
-  const refreshCountdown = useMemo(() => {
-    const elapsedSec = Math.floor((Date.now() - lastHealthAt) / 1000)
-    return Math.max(0, 30 - elapsedSec)
-  }, [lastHealthAt])
+  }, [refreshAll, role])
 
-  async function handleUpdateRole(id: string, role: AdminUser['role']) {
-    try {
-      const updated = await api.adminUpdateUserRole(id, role)
-      setUsers((prev) => prev.map((entry) => (entry.id === id ? { ...entry, role: updated.role } : entry)))
-      toast.success('Role updated')
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Role update failed')
-    }
-  }
-
-  async function handleRollback(version: string) {
-    try {
-      await api.adminControlsRollback(version, 'Rollback from admin dashboard')
-      toast.warning(`Rollback requested for ${version}`)
-      await refreshModels()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Rollback failed')
-    }
-  }
-
-  if (String(user?.role ?? '').toLowerCase() !== 'admin') {
+  if (role !== 'admin') {
     return <Navigate to="/" replace />
   }
 
   return (
     <AdminPanelLayout
-      title="Admin Site"
-      subtitle="Operations, governance, and model control in one workspace."
+      title="Admin Console"
+      subtitle="Authorized Supabase database governance, audit records, and intake review (explicit refresh — zero polling)."
       onRefresh={() => void refreshAll()}
-      refreshing={loading.overview || loading.users || loading.audit || loading.models}
+      refreshing={loading}
     >
-      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((toastItem) => toastItem.id !== id))} />
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))} />
 
       <section className="card-p">
         <div className="flex flex-wrap gap-2">
@@ -462,189 +119,187 @@ export function AdminDashboard() {
       {section === 'overview' ? (
         <section className="space-y-4">
           {errors.overview ? (
-            <div className="rounded-md border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm text-red-100">{errors.overview}</div>
+            <div role="alert" className="rounded-md border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm text-red-100">
+              {errors.overview}
+            </div>
           ) : null}
 
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <StatCard label="Registered Users" value={overview ? String(overview.total_users) : '—'} footer="public.profiles" />
+            <StatCard label="Projects" value={overview ? String(overview.total_projects) : '—'} footer="public.projects" />
             <StatCard
-              label="Total Users"
-              value={String(stats?.total_users ?? usersTotal)}
-              footer="Current active tenant"
+              label="Scenarios / Revisions"
+              value={overview ? `${overview.total_scenarios} / ${overview.total_revisions}` : '—'}
+              footer="immutable financial history"
             />
+            <StatCard label="Saved Reports" value={overview ? String(overview.total_reports) : '—'} footer="private storage metadata" />
+            <StatCard label="Risk Items" value={overview ? String(overview.total_risks) : '—'} footer="public.risk_register_items" />
+            <StatCard label="Roadmap Milestones" value={overview ? String(overview.total_milestones) : '—'} footer="public.roadmap_milestones" />
             <StatCard
-              label="Predictions Today"
-              value={String(stats?.predictions_today ?? stats?.total_predictions ?? 0)}
-              delta={predictionDelta ? `${predictionDelta} vs yesterday` : 'No daily delta reported'}
-              deltaTone={predictionDelta?.startsWith('-') ? 'warning' : 'success'}
+              label="Active Subscriptions"
+              value={overview ? String(overview.active_subscriptions) : '—'}
+              footer={overview ? `${overview.unsubscribed_count} unsubscribed` : 'intake table'}
             />
-            <StatCard
-              label="Requests Last Hour"
-              value={String(tracking.requestsLastHour)}
-              delta={`${tracking.errorsLastHour} server errors`}
-              deltaTone={tracking.errorsLastHour > 0 ? 'danger' : 'success'}
-            />
-            <StatCard
-              label="Error Rate (24h)"
-              value={`${tracking.errorRate24h.toFixed(2)}%`}
-              delta={`${tracking.authFailures24h} auth failures`}
-              deltaTone={tracking.errorRate24h > 5 ? 'danger' : tracking.errorRate24h > 2 ? 'warning' : 'success'}
-            />
-            <StatCard
-              label="Model AUC"
-              value={
-                typeof stats?.latest_model?.val_auc === 'number'
-                  ? stats.latest_model.val_auc.toFixed(4)
-                  : typeof stats?.model_auc === 'number'
-                    ? stats.model_auc.toFixed(4)
-                    : '—'
-              }
-              delta={`Drift alerts: ${stats?.drift_alert_count_30d ?? driftAlerts.length}`}
-              deltaTone={(stats?.drift_alert_count_30d ?? 0) > 10 ? 'warning' : 'success'}
-            />
-            <StatCard
-              label="Active Sessions"
-              value={typeof stats?.active_sessions === 'number' ? String(stats.active_sessions) : '—'}
-              delta={`${(stats?.pass_rate ?? 0).toFixed(1)}% pass`}
-              deltaTone="success"
-            />
+            <StatCard label="Audit Events (24h)" value={overview ? String(overview.audit_events_24h) : '—'} footer="append-only log" />
           </div>
 
-          <div className="grid gap-4 xl:grid-cols-3">
-            <div className="xl:col-span-2">
-              <HealthStrip health={health} lastCheckedLabel={`${timeAgo(lastHealthAt)} (${refreshCountdown}s to next check)`} />
-            </div>
-            <div className="rounded-xl border p-4" style={{ background: 'var(--color-background-primary)', borderColor: 'var(--color-border-tertiary)' }}>
-              <h3 className="text-base font-medium">Status mix</h3>
-              <div className="mt-3 space-y-2">
-                {tracking.statusMix.map((item) => {
-                  const total = tracking.statusMix.reduce((sum, bucket) => sum + bucket.value, 0) || 1
-                  const pct = (item.value / total) * 100
-                  return (
-                    <div key={item.label}>
-                      <div className="mb-1 flex items-center justify-between text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                        <span>{item.label}</span>
-                        <span>{item.value}</span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded" style={{ background: 'var(--color-background-secondary)' }}>
-                        <div
-                          className="h-full"
-                          style={{
-                            width: `${pct}%`,
-                            background:
-                              item.label === '2xx'
-                                ? 'var(--color-text-success)'
-                                : item.label === '4xx'
-                                  ? 'var(--color-text-warning)'
-                                  : 'var(--color-text-danger)',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid gap-4 xl:grid-cols-3">
-            <div className="rounded-xl border p-4" style={{ background: 'var(--color-background-primary)', borderColor: 'var(--color-border-tertiary)' }}>
-              <h3 className="text-base font-medium">Traffic heatmap</h3>
-              <div className="mt-3">
-                <HeatmapGrid cells={heatmapCells} />
-              </div>
-            </div>
-            <div className="rounded-xl border p-4" style={{ background: 'var(--color-background-primary)', borderColor: 'var(--color-border-tertiary)' }}>
-              <h3 className="text-base font-medium">Top endpoints (24h)</h3>
-              <div className="mt-3 space-y-2">
-                {tracking.topEndpoints.length ? (
-                  tracking.topEndpoints.map((endpoint) => (
-                    <div key={endpoint.path} className="rounded-md border px-3 py-2" style={{ borderColor: 'var(--color-border-tertiary)' }}>
-                      <p className="truncate text-sm font-medium">{endpoint.path}</p>
-                      <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
-                        {endpoint.count} requests, {endpoint.errors} errors
-                      </p>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>No request activity captured yet.</p>
-                )}
-              </div>
-            </div>
-            <CalibrationChart points={calibrationPoints} loading={loading.overview} error={errors.overview} />
+          <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
+            Live model AUC, drift alerts, active session termination, and rollback controls are pending separate Python ML hosting and server-side session administration. They are not simulated with placeholder metrics.
           </div>
         </section>
       ) : null}
 
       {section === 'users' ? (
-        <UserTable
-          users={users}
-          total={usersTotal}
-          loading={loading.users}
-          error={errors.users}
-          page={usersPage}
-          setPage={setUsersPage}
-          onUpdateRole={handleUpdateRole}
-          onForceLogout={async () => {
-            toast.warning('Forced logout request queued')
-          }}
-          onToggleSuspend={async (id, suspended) => {
-            setUsers((prev) => prev.map((entry) => (entry.id === id ? { ...entry, status: suspended ? 'suspended' : 'active' } : entry)))
-            toast.success(suspended ? 'User suspended' : 'User restored')
-          }}
-        />
-      ) : null}
-
-      {section === 'models' ? (
-        <section className="space-y-4">
-          <ModelVersionTable
-            rows={modelRows}
-            loading={loading.models}
-            error={errors.models}
-            onRetrain={() => toast.warning('Retrain job has been queued')}
-            onRollback={(version) => void handleRollback(version)}
-          />
-          <DriftMonitor
-            alerts={driftAlerts}
-            trend={driftTrend}
-            loading={loading.overview}
-            error={errors.overview}
-            onAcknowledge={(id) => {
-              const acknowledgedBy = user?.email ?? 'admin'
-              setDriftAlerts((prev) => prev.map((alert) => (alert.id === id ? { ...alert, acknowledged_by: acknowledgedBy } : alert)))
-              toast.success('Drift alert acknowledged')
-            }}
-          />
+        <section className="card-p space-y-3">
+          <div>
+            <h3 className="font-display text-base">Users & Protected Roles</h3>
+            <p className="text-xs text-ink-secondary">
+              Roles are read from <code>app_private.user_roles</code> via the admin-guarded RPC. Role changes must be executed via trusted service-role <code>assign_user_role()</code> operations.
+            </p>
+          </div>
+          {errors.users ? (
+            <div role="alert" className="rounded-md border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm text-red-100">
+              {errors.users}
+            </div>
+          ) : null}
+          <div className="overflow-auto">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase text-ink-secondary">
+                <tr>
+                  <th className="text-left py-2 pr-3">Name</th>
+                  <th className="text-left pr-3">Email</th>
+                  <th className="text-left pr-3">Organization</th>
+                  <th className="text-left pr-3">Role</th>
+                  <th className="text-left">Joined</th>
+                </tr>
+              </thead>
+              <tbody>
+                {profiles.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-ink-secondary">No profiles returned.</td>
+                  </tr>
+                ) : (
+                  profiles.map((p) => (
+                    <tr key={p.id} className="border-t border-white/10">
+                      <td className="py-2 pr-3 font-medium">{p.display_name || '—'}</td>
+                      <td className="pr-3">{p.email}</td>
+                      <td className="pr-3 text-ink-secondary">{p.organization || '—'}</td>
+                      <td className="pr-3">
+                        <span className="rounded border border-white/20 px-2 py-0.5 text-xs uppercase">{p.role}</span>
+                      </td>
+                      <td className="text-ink-secondary">{p.created_at.slice(0, 10)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
 
       {section === 'audit' ? (
-        <AuditLogTable
-          rows={auditRows.map((row) => ({
-            ...row,
-            response_ms: 120 + (Number(row.status) % 90),
-            request_body: { request_id: row.request_id ?? null },
-          }))}
-          loading={loading.audit}
-          error={errors.audit}
-        />
+        <section className="card-p space-y-3">
+          <div>
+            <h3 className="font-display text-base">Append-Only Audit Events</h3>
+            <p className="text-xs text-ink-secondary">Recent entries read from <code>public.audit_events</code>.</p>
+          </div>
+          {errors.audit ? (
+            <div role="alert" className="rounded-md border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm text-red-100">
+              {errors.audit}
+            </div>
+          ) : null}
+          <div className="overflow-auto max-h-[420px]">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase text-ink-secondary">
+                <tr>
+                  <th className="text-left py-2 pr-3">UTC Timestamp</th>
+                  <th className="text-left pr-3">Event</th>
+                  <th className="text-left pr-3">Table</th>
+                  <th className="text-left pr-3">HTTP</th>
+                  <th className="text-left">Request ID</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditEvents.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-ink-secondary">No audit events recorded yet.</td>
+                  </tr>
+                ) : (
+                  auditEvents.map((ev) => (
+                    <tr key={ev.id} className="border-t border-white/10">
+                      <td className="py-2 pr-3 whitespace-nowrap text-ink-secondary">{ev.created_at.replace('T', ' ').slice(0, 19)}</td>
+                      <td className="pr-3 font-medium">{ev.event_type}</td>
+                      <td className="pr-3 font-mono text-xs">{ev.entity_table}</td>
+                      <td className="pr-3 text-xs">{ev.http_method ?? '—'} {ev.http_status ?? ''}</td>
+                      <td className="font-mono text-xs text-ink-tertiary">{ev.request_id ?? '—'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       ) : null}
 
-      {section === 'security' ? (
-        <section className="space-y-4">
-          <SessionTable
-            sessions={sessionRows}
-            loading={loading.security}
-            error={errors.security}
-            onTerminate={async (token) => {
-              setSessionRows((prev) => prev.filter((entry) => entry.token !== token))
-              toast.warning('Session terminated')
-            }}
-            onTerminateAll={async () => {
-              setSessionRows([])
-              toast.warning('All sessions terminated')
-            }}
-          />
-          <ActiveLearningQueue items={queueRows} loading={loading.security} error={errors.security} />
+      {section === 'subscriptions' ? (
+        <section className="card-p space-y-3">
+          <div>
+            <h3 className="font-display text-base">Contact & Newsletter Requests</h3>
+            <p className="text-xs text-ink-secondary">
+              Clearly separates stored request persistence from confirmed email provider acceptance.
+            </p>
+          </div>
+          {errors.subscriptions ? (
+            <div role="alert" className="rounded-md border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm text-red-100">
+              {errors.subscriptions}
+            </div>
+          ) : null}
+          <div className="overflow-auto max-h-[420px]">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase text-ink-secondary">
+                <tr>
+                  <th className="text-left py-2 pr-3">Created</th>
+                  <th className="text-left pr-3">Type</th>
+                  <th className="text-left pr-3">Email</th>
+                  <th className="text-left pr-3">Email Delivery Status</th>
+                  <th className="text-left">Subscription</th>
+                </tr>
+              </thead>
+              <tbody>
+                {subscriptions.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-ink-secondary">No stored contact or newsletter requests found.</td>
+                  </tr>
+                ) : (
+                  subscriptions.map((sub) => (
+                    <tr key={sub.id} className="border-t border-white/10">
+                      <td className="py-2 pr-3 text-ink-secondary whitespace-nowrap">{sub.created_at.slice(0, 10)}</td>
+                      <td className="pr-3 capitalize">{sub.request_type}</td>
+                      <td className="pr-3">{sub.email}</td>
+                      <td className="pr-3 font-mono text-xs">{sub.email_status}</td>
+                      <td className="text-xs">
+                        {sub.unsubscribed_at ? `Unsubscribed (${sub.unsubscribed_at.slice(0, 10)})` : 'Active'}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {section === 'models' ? (
+        <section className="card-p space-y-3">
+          <h3 className="font-display text-base">ML Model Deployment & Monitoring — Pending</h3>
+          <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-4 text-sm text-amber-100 space-y-2">
+            <p>
+              Model retraining, deployment, calibration charts, drift monitoring, and rollback controls are unavailable in this runtime because they require separate Python hosting and independently validated model artifacts.
+            </p>
+            <p className="text-xs text-amber-100/90">
+              Legacy serialized artifacts (<code>model.joblib</code>, <code>ensemble.joblib</code>) are intentionally not loaded, and <code>model_metadata.json</code> reports unverified 1.00 metrics on a small split (n_train=126, n_test=32).
+            </p>
+          </div>
         </section>
       ) : null}
     </AdminPanelLayout>

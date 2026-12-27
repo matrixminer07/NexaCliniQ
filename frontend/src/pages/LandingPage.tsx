@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import CountUp from 'react-countup'
-import { motion } from 'framer-motion'
+import { motion, useReducedMotion } from 'framer-motion'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import Particles, { initParticlesEngine } from '@tsparticles/react'
 import { loadSlim } from '@tsparticles/slim'
@@ -221,6 +221,23 @@ export function LandingPage() {
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [strategyFilter, setStrategyFilter] = useState<StrategyFilter>('all')
   const kpiRef = useRef<HTMLDivElement | null>(null)
+  const heroVideoRef = useRef<HTMLVideoElement | null>(null)
+  const prefersReducedMotion = Boolean(useReducedMotion())
+
+  useEffect(() => {
+    const video = heroVideoRef.current
+    if (!video) return
+    if (prefersReducedMotion) {
+      video.pause()
+      return
+    }
+    const playPromise = video.play()
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Autoplay may be blocked by browser policy until user interaction.
+      })
+    }
+  }, [prefersReducedMotion])
 
   useEffect(() => {
     const onScroll = () => setShowNavbarBorder(window.scrollY > 14)
@@ -304,14 +321,14 @@ export function LandingPage() {
       particles: {
         color: { value: '#00c2ff' },
         links: { color: '#1a6bb5', distance: 110, enable: true, opacity: 0.18, width: 1 },
-        move: { enable: true, speed: 0.9, outModes: { default: 'out' as const } },
+        move: { enable: !prefersReducedMotion, speed: 0.9, outModes: { default: 'out' as const } },
         number: { value: 40, density: { enable: true } },
         opacity: { value: 0.25 },
         size: { value: { min: 1, max: 3 } },
       },
       detectRetina: true,
     }),
-    []
+    [prefersReducedMotion]
   )
 
   const visibleFaqItems = useMemo(
@@ -327,17 +344,30 @@ export function LandingPage() {
   async function onContactSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const email = String(form.get('email') || '')
+    const email = String(form.get('email') || '').trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setContactStatus('Enter a valid email address.')
+      return
+    }
     const payload = {
       name: 'Newsletter Subscriber',
       email,
       company: 'NexaCliniQ Newsletter',
       message: 'Please add me to NexaCliniQ updates.',
+      requestType: 'newsletter' as const,
     }
 
     try {
       const res = await api.nexusContact(payload)
-      setContactStatus(res.message || 'Message received.')
+      if (res.emailDelivery === 'provider_accepted' || res.providerAccepted) {
+        setContactStatus('Request stored and accepted by the email provider for confirmation delivery.')
+      } else if (res.emailDelivery === 'skipped_unconfigured' || res.emailStatus === 'skipped') {
+        setContactStatus('Request stored. Confirmation email was skipped because no email provider is configured.')
+      } else if (res.emailDelivery === 'provider_rejected' || res.emailDelivery === 'failed' || res.emailStatus === 'failed') {
+        setContactStatus('Request stored, but confirmation email delivery was not accepted by an email provider.')
+      } else {
+        setContactStatus(res.message || 'Request stored.')
+      }
       event.currentTarget.reset()
     } catch {
       setContactStatus('Unable to submit right now. Please try again.')
@@ -377,12 +407,13 @@ export function LandingPage() {
 
       <section id="hero" className="relative min-h-screen flex items-center justify-center overflow-hidden px-6">
         <video
+          ref={heroVideoRef}
           className="absolute inset-0 h-full w-full object-cover object-center"
-          autoPlay
+          autoPlay={!prefersReducedMotion}
           loop
           muted
           playsInline
-          preload="metadata"
+          preload="auto"
           aria-hidden="true"
           disablePictureInPicture
         >
@@ -392,9 +423,9 @@ export function LandingPage() {
         {particlesReady && <Particles id="pn-particles" className="absolute inset-0" options={particleOptions} />}
         <motion.div
           variants={fadeInUp}
-          initial="hidden"
+          initial={prefersReducedMotion ? 'visible' : 'hidden'}
           animate="visible"
-          transition={{ duration: 0.8, ease: 'easeOut' }}
+          transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.8, ease: 'easeOut' }}
           className="relative z-10 text-center max-w-4xl"
         >
           <p className="uppercase tracking-[0.28em] text-xs text-[#8ba8c4] mb-6">NexaCliniQ Strategy Intelligence</p>
@@ -409,7 +440,11 @@ export function LandingPage() {
             </a>
           </div>
         </motion.div>
-        <a href="#stats" className="absolute bottom-8 left-1/2 -translate-x-1/2 text-[#8ba8c4] animate-bounce" aria-label="Scroll to stats">
+        <a
+          href="#stats"
+          className={`absolute bottom-8 left-1/2 -translate-x-1/2 text-[#8ba8c4] ${prefersReducedMotion ? '' : 'animate-bounce'}`}
+          aria-label="Scroll to stats"
+        >
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M6 9L12 15L18 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>

@@ -38,6 +38,15 @@ export function getSharedSocket(): Socket | null {
   return sharedSocket
 }
 
+export function disconnectSharedSocket(): void {
+  if (sharedSocket) {
+    sharedSocket.removeAllListeners()
+    sharedSocket.disconnect()
+    sharedSocket = null
+  }
+  notifyStatus(config.socketUrl ? 'disconnected' : 'disabled')
+}
+
 export function useSocketStatus(): SocketConnectionStatus {
   const [status, setStatus] = useState<SocketConnectionStatus>(connectionStatus)
 

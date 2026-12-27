@@ -1,44 +1,45 @@
 import type { ZodType } from 'zod'
-import { clearAuthSession, getAuthToken, getRefreshToken, setAccessToken } from '@/auth'
+import { bindAccessToken, clearAuthSession, getAuthToken } from '@/auth'
 import {
   buildTypedHeaders,
   createHttpClient,
   readAppConfig,
   type RequestOptions,
 } from '@/adapters'
+import { supabase } from '@/lib/supabaseClient'
 
 const config = readAppConfig()
 
-async function refreshAccessToken(): Promise<string | null> {
-  if (!config.apiBaseUrl) return null
-  const refreshToken = getRefreshToken()
-  try {
-    const response = await fetch(`${config.apiBaseUrl}/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: buildTypedHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
-    })
-    if (!response.ok) return null
-    const json: unknown = await response.json()
-    const payload =
-      json && typeof json === 'object' && 'data' in json && (json as { data?: unknown }).data
-        ? (json as { data: unknown }).data
-        : json
-    if (!payload || typeof payload !== 'object') return null
-    const record = payload as { access_token?: unknown; token?: unknown }
-    const token =
-      typeof record.access_token === 'string'
-        ? record.access_token
-        : typeof record.token === 'string'
-          ? record.token
-          : ''
-    setAccessToken(token || null)
-    return token || null
-  } catch {
-    setAccessToken(null)
+let supabaseRefreshInFlight: Promise<string | null> | null = null
+
+/**
+ * Refreshes the active session exclusively via the single Supabase Auth client.
+ * Never calls legacy Flask/Node /api/auth/refresh endpoints or stores token copies.
+ */
+export async function refreshSupabaseAccessToken(): Promise<string | null> {
+  if (!supabase) {
+    bindAccessToken(null)
     return null
   }
+  if (!supabaseRefreshInFlight) {
+    supabaseRefreshInFlight = (async () => {
+      try {
+        const { data, error } = await supabase.auth.refreshSession()
+        if (error || !data.session?.access_token) {
+          bindAccessToken(null)
+          return null
+        }
+        bindAccessToken(data.session.access_token)
+        return data.session.access_token
+      } catch {
+        bindAccessToken(null)
+        return null
+      } finally {
+        supabaseRefreshInFlight = null
+      }
+    })()
+  }
+  return supabaseRefreshInFlight
 }
 
 export const sharedApiClient = createHttpClient({
@@ -46,7 +47,7 @@ export const sharedApiClient = createHttpClient({
   timeoutMs: 12_000,
   maxRetries: 1,
   getAuthToken: () => getAuthToken(),
-  onRefreshToken: refreshAccessToken,
+  onRefreshToken: refreshSupabaseAccessToken,
   onUnauthorized: () => {
     clearAuthSession()
   },

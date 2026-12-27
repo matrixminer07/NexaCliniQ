@@ -142,11 +142,14 @@ export function MarketSizingTab() {
 
       <Card>
         <h2 className="font-display text-lg" style={{ marginBottom: 8 }}>
-          Market Opportunity Model
+          Market Opportunity Model (Reference)
         </h2>
-        <p style={{ marginBottom: 0 }}>
-          TAM/SAM/SOM sizing loaded from the configured backend dataset.
+        <p style={{ marginBottom: 8 }}>
+          Illustrative TAM/SAM/SOM sizing dataset — kept separate from your persisted workspace analytics.
         </p>
+        <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+          Example company reference content — sourced from the optional API dataset, not verified live market feeds or user-specific analytics.
+        </div>
       </Card>
 
       {exportError ? (

@@ -144,6 +144,91 @@ test('POST /api/contact returns 400 when fields missing', async () => {
   }
 })
 
+test('POST /api/contact rejects invalid email and distinguishes stored request from email acceptance', async () => {
+  const { server, baseUrl } = await startTestServer(async () => ({ rows: [] }), {
+    dbAvailable: false,
+  })
+
+  try {
+    const badEmailRes = await fetch(`${baseUrl}/api/contact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Test User',
+        email: 'not-an-email',
+        company: 'NexaCliniQ',
+        message: 'Hello',
+      }),
+    })
+    assert.equal(badEmailRes.status, 400)
+
+    const skippedRes = await fetch(`${baseUrl}/api/contact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Newsletter Subscriber',
+        email: 'sub@example.com',
+        company: 'NexaCliniQ Newsletter',
+        message: 'Subscribe me',
+        requestType: 'newsletter',
+      }),
+    })
+    const skippedBody = await skippedRes.json()
+    assert.equal(skippedRes.status, 201)
+    assert.equal(skippedBody.requestStored, true)
+    assert.equal(skippedBody.providerAccepted, false)
+    assert.equal(skippedBody.requestType, 'newsletter')
+    assert.equal(skippedBody.emailDelivery, 'skipped_unconfigured')
+    assert.equal(skippedBody.emailStatus, 'skipped')
+  } finally {
+    server.close()
+  }
+})
+
+test('POST /api/contact distinguishes provider_accepted and provider_rejected delivery statuses', async () => {
+  const { server: s1, baseUrl: u1 } = await startTestServer(async () => ({ rows: [] }), {
+    contactEmailer: {
+      async sendContactEmails() {
+        return { sent: true, provider: 'test' }
+      },
+    },
+  })
+  const { server: s2, baseUrl: u2 } = await startTestServer(async () => ({ rows: [] }), {
+    contactEmailer: {
+      async sendContactEmails() {
+        return { sent: false, rejected: true }
+      },
+    },
+  })
+
+  try {
+    const r1 = await fetch(`${u1}/api/contact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'A', email: 'a@example.com', company: 'Co', message: 'Hi' }),
+    })
+    const b1 = await r1.json()
+    assert.equal(r1.status, 201)
+    assert.equal(b1.requestStored, true)
+    assert.equal(b1.providerAccepted, true)
+    assert.equal(b1.emailDelivery, 'provider_accepted')
+
+    const r2 = await fetch(`${u2}/api/contact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'B', email: 'b@example.com', company: 'Co', message: 'Hi' }),
+    })
+    const b2 = await r2.json()
+    assert.equal(r2.status, 201)
+    assert.equal(b2.requestStored, true)
+    assert.equal(b2.providerAccepted, false)
+    assert.equal(b2.emailDelivery, 'provider_rejected')
+  } finally {
+    s1.close()
+    s2.close()
+  }
+})
+
 test('POST /api/contact returns 500 when query fails', async () => {
   const { server, baseUrl } = await startTestServer(async () => {
     throw new Error('db down')

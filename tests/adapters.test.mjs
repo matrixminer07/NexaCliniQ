@@ -258,3 +258,72 @@ test('unavailable CSV export throws typed EXPORT_EMPTY error and valid rows seri
   ])
   assert.equal(csv, 'compound,score,note\n"NX-101, alpha",0,"quote ""test"""')
 })
+
+test('basic Supabase auth requires only VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY with sb_publishable_* support', async () => {
+  const publishableKey = 'sb_publishable_1234567890abcdef1234567890'
+  const minimalProdConfig = adapters.buildAppConfig({
+    PROD: true,
+    VITE_SUPABASE_URL: 'https://proj.supabase.co',
+    VITE_SUPABASE_ANON_KEY: publishableKey,
+  })
+
+  assert.equal(minimalProdConfig.supabase.configured, true)
+  assert.equal(minimalProdConfig.supabase.keyType, 'publishable')
+  assert.deepEqual(minimalProdConfig.supabase.missingKeys, [])
+  assert.equal(minimalProdConfig.supabaseGoogleEnabled, false)
+  assert.equal(minimalProdConfig.nodeApiBaseUrl, null)
+  assert.equal(minimalProdConfig.socketUrl, null)
+  assert.deepEqual(minimalProdConfig.issues, [])
+
+  // Google OAuth enables only when explicitly set to 'true' AND Supabase is configured
+  const googleEnabledConfig = adapters.buildAppConfig({
+    PROD: true,
+    VITE_SUPABASE_URL: 'https://proj.supabase.co',
+    VITE_SUPABASE_ANON_KEY: publishableKey,
+    VITE_SUPABASE_GOOGLE_ENABLED: 'true',
+  })
+  assert.equal(googleEnabledConfig.supabaseGoogleEnabled, true)
+
+  // Modern sb_publishable_* key must be passed via apikey header, NOT Authorization Bearer JWT
+  let capturedHeaders = null
+  const supabase = adapters.createSupabaseAdapter({
+    config: minimalProdConfig.supabase,
+    fetchImpl: async (_url, init) => {
+      capturedHeaders = new Headers(init?.headers)
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+  const result = await supabase.selectRows('projects', z.object({ id: z.string() }))
+  assert.equal(result.status, 'empty')
+  assert.equal(capturedHeaders.get('apikey'), publishableKey)
+  assert.equal(capturedHeaders.get('authorization'), null)
+})
+
+test('frontend config explicitly rejects sb_secret_* and service_role JWT keys', () => {
+  const secretKeyConfig = adapters.buildAppConfig({
+    PROD: true,
+    VITE_SUPABASE_URL: 'https://proj.supabase.co',
+    VITE_SUPABASE_ANON_KEY: 'sb_secret_should_never_be_in_vite_123456',
+  })
+  assert.equal(secretKeyConfig.supabase.configured, false)
+  assert.equal(secretKeyConfig.supabase.keyType, 'invalid')
+  assert.ok(secretKeyConfig.supabase.missingKeys.includes('VITE_SUPABASE_ANON_KEY'))
+  assert.ok(secretKeyConfig.issues.some((issue) => issue.includes('sb_secret_')))
+
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ role: 'service_role', iss: 'supabase' })).toString('base64url')
+  const serviceJwt = `${header}.${payload}.signature`
+
+  const serviceRoleConfig = adapters.buildAppConfig({
+    PROD: true,
+    VITE_SUPABASE_URL: 'https://proj.supabase.co',
+    VITE_SUPABASE_ANON_KEY: serviceJwt,
+  })
+  assert.equal(serviceRoleConfig.supabase.configured, false)
+  assert.equal(serviceRoleConfig.supabase.keyType, 'invalid')
+  assert.ok(serviceRoleConfig.issues.some((issue) => issue.includes('service_role')))
+})
+

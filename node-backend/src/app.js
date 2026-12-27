@@ -7,6 +7,7 @@ const fs = require('fs')
 const path = require('path')
 const { OAuth2Client } = require('google-auth-library')
 const { createContactEmailService } = require('./emailService')
+const { createSupabaseAuthVerifier } = require('./supabaseAuth')
 const {
   TA_MULTIPLIERS,
   computePrediction,
@@ -32,21 +33,48 @@ function escapeHtml(value) {
 
 function createApp({
   query,
-  dbAvailable = false,
+  dbAvailable,
   requireJwtSecret = false,
+  isProduction = process.env.NODE_ENV === 'production',
   contactEmailer,
   staticDir,
   jwtSecretOverride,
+  supabaseAuthVerifier,
 } = {}) {
   const app = express()
   const resolvedContactEmailer = contactEmailer || createContactEmailService()
+  const resolvedSupabaseAuth = supabaseAuthVerifier || createSupabaseAuthVerifier()
   const googleClientId = process.env.GOOGLE_CLIENT_ID
   const googleClient = googleClientId ? new OAuth2Client(googleClientId) : null
-  const jwtSecret = jwtSecretOverride || process.env.AUTH_JWT_SECRET || (requireJwtSecret ? '' : crypto.randomBytes(32).toString('hex'))
-  if (requireJwtSecret && !jwtSecret) {
+  const resolvedDbAvailable = typeof dbAvailable === 'boolean' ? dbAvailable : typeof query === 'function'
+  const effectiveRequireJwtSecret = Boolean(requireJwtSecret || isProduction)
+  const rawJwtSecret = jwtSecretOverride || process.env.AUTH_JWT_SECRET || ''
+  if (effectiveRequireJwtSecret && !rawJwtSecret) {
     throw new Error('AUTH_JWT_SECRET is required to start the backend')
   }
+  const jwtSecret = rawJwtSecret || crypto.randomBytes(32).toString('hex')
   const jwtAlgorithm = 'HS256'
+
+  function requireMockAllowed(req, res, next) {
+    if (isProduction) {
+      return res.status(503).json({
+        error: 'This endpoint is unavailable in production until verified backend persistence is configured.',
+        code: 'SERVICE_UNAVAILABLE',
+      })
+    }
+    return next()
+  }
+
+  function requireDbInProduction(res) {
+    if (isProduction && (!resolvedDbAvailable || typeof query !== 'function')) {
+      res.status(503).json({
+        error: 'Database service is unavailable.',
+        code: 'DATABASE_UNAVAILABLE',
+      })
+      return false
+    }
+    return true
+  }
 
   const inMemoryUsers = new Map()
   const inMemoryContacts = new Map()
@@ -113,7 +141,7 @@ function createApp({
         id: user.id || user.email,
         email: user.email,
         name: user.name || user.email.split('@')[0],
-        role: user.role || 'admin',
+        role: user.role || 'researcher',
         picture: user.picture,
       },
       jwtSecret,
@@ -132,25 +160,63 @@ function createApp({
     }
   }
 
-  function requireAuth(req, res, next) {
-    const payload = extractBearerPayload(req)
-    if (!payload) {
-      return res.status(401).json({ error: 'Authorization token required.' })
+  function rejectLegacyAuthInProduction(req, res, next) {
+    if (isProduction) {
+      return res.status(410).json({
+        error: 'Legacy authentication endpoints are retired. Use Supabase Auth.',
+        code: 'LEGACY_AUTH_REMOVED',
+      })
     }
-    req.user = payload
     return next()
   }
 
-  function requireAdmin(req, res, next) {
+  async function resolveVerifiedUser(req, res) {
+    if (isProduction) {
+      const result = await resolvedSupabaseAuth.verifyBearerToken(req.headers.authorization)
+      if (!result.ok) {
+        if (result.status === 503) {
+          res.status(503).json({
+            error: 'Supabase authentication verification is not configured on the server.',
+            code: 'AUTH_UNAVAILABLE',
+          })
+          return null
+        }
+        res.status(401).json({ error: 'Invalid or expired authorization token.', code: 'UNAUTHORIZED' })
+        return null
+      }
+      return result.user
+    }
     const payload = extractBearerPayload(req)
     if (!payload) {
-      return res.status(401).json({ error: 'Authorization token required.' })
+      res.status(401).json({ error: 'Authorization token required.' })
+      return null
     }
-    if (String(payload.role || '').toLowerCase() !== 'admin') {
-      return res.status(403).json({ error: 'Admin privileges required.' })
+    return payload
+  }
+
+  async function requireAuth(req, res, next) {
+    try {
+      const user = await resolveVerifiedUser(req, res)
+      if (!user) return
+      req.user = user
+      return next()
+    } catch (error) {
+      return next(error)
     }
-    req.user = payload
-    return next()
+  }
+
+  async function requireAdmin(req, res, next) {
+    try {
+      const user = await resolveVerifiedUser(req, res)
+      if (!user) return
+      if (String(user.role || '').toLowerCase() !== 'admin') {
+        return res.status(403).json({ error: 'Admin privileges required.', code: 'FORBIDDEN' })
+      }
+      req.user = user
+      return next()
+    } catch (error) {
+      return next(error)
+    }
   }
 
   function renderUnsubscribeHtml({ title, message, statusCode }) {
@@ -185,7 +251,7 @@ function createApp({
     const requestId = req.headers['x-request-id'] || crypto.randomUUID()
     res.setHeader('X-Request-ID', String(requestId))
     res.on('finish', () => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/admin')) {
+      if (!isProduction && (req.path.startsWith('/api') || req.path.startsWith('/admin'))) {
         inMemoryAuditLogs.unshift({
           id: `aud-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
           timestamp: new Date().toISOString(),
@@ -203,7 +269,9 @@ function createApp({
   })
 
   app.get('/health', (_req, res) => {
-    res.json({ ok: true, service: 'nexacliniq-node-backend', mode: dbAvailable ? 'database' : 'in-memory' })
+    const mode = resolvedDbAvailable ? 'database' : isProduction ? 'unavailable' : 'local-in-memory'
+    const statusCode = isProduction && !resolvedDbAvailable ? 503 : 200
+    res.status(statusCode).json({ ok: statusCode === 200, service: 'nexacliniq-node-backend', mode })
   })
 
   // ── STRATEGY / ANALYSIS / CONTACT (Original node-backend routes) ──────────
@@ -250,14 +318,28 @@ function createApp({
   })
 
   app.post('/api/contact', async (req, res) => {
-    const { name, email, company, message } = req.body || {}
+    const raw = req.body || {}
+    const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+    const email = typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : ''
+    const company = typeof raw.company === 'string' ? raw.company.trim() : ''
+    const message = typeof raw.message === 'string' ? raw.message.trim() : ''
+    const requestType = raw.requestType === 'newsletter' ? 'newsletter' : 'contact'
+
     if (!name || !email || !company || !message) {
       return res.status(400).json({ success: false, message: 'All fields are required.' })
     }
+    if (name.length > 160 || email.length > 254 || company.length > 160 || message.length > 4000) {
+      return res.status(400).json({ success: false, message: 'One or more fields exceed the allowed length.' })
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid email address.' })
+    }
+
+    if (!requireDbInProduction(res)) return
 
     try {
       const unsubscribeToken = crypto.randomBytes(24).toString('hex')
-      if (dbAvailable && typeof query === 'function') {
+      if (resolvedDbAvailable && typeof query === 'function') {
         await query(
           'INSERT INTO nexus_contacts (name, email, company, message, unsubscribe_token, unsubscribed_at) VALUES ($1, $2, $3, $4, $5, NULL)',
           [name, email, company, message, unsubscribeToken]
@@ -268,12 +350,15 @@ function createApp({
           email,
           company,
           message,
+          requestType,
           createdAt: new Date().toISOString(),
           unsubscribedAt: null,
         })
       }
 
       let emailStatus = 'skipped'
+      let emailDelivery = 'skipped_unconfigured'
+      let providerAccepted = false
       if (resolvedContactEmailer && typeof resolvedContactEmailer.sendContactEmails === 'function') {
         try {
           const unsubscribeUrl = `${req.protocol}://${req.get('host')}/api/unsubscribe?token=${encodeURIComponent(unsubscribeToken)}`
@@ -282,20 +367,46 @@ function createApp({
             email,
             company,
             message,
+            requestType,
             unsubscribeUrl,
           })
-          emailStatus = emailResult && emailResult.sent ? 'sent' : 'skipped'
+          if (emailResult && emailResult.sent) {
+            emailStatus = 'sent'
+            emailDelivery = 'provider_accepted'
+            providerAccepted = true
+          } else if (emailResult && emailResult.rejected) {
+            emailStatus = 'failed'
+            emailDelivery = 'provider_rejected'
+          } else {
+            emailStatus = 'skipped'
+            emailDelivery = 'skipped_unconfigured'
+          }
         } catch (emailError) {
           emailStatus = 'failed'
+          emailDelivery = 'failed'
           console.error('Contact email delivery failed:', emailError)
         }
       }
 
+      const persistence = resolvedDbAvailable ? 'database' : 'memory'
+      const baseMessage =
+        emailDelivery === 'provider_accepted'
+          ? 'Request stored and accepted by the configured email provider.'
+          : emailDelivery === 'skipped_unconfigured'
+            ? 'Request stored. Confirmation email was skipped because no email provider is configured.'
+            : emailDelivery === 'provider_rejected'
+              ? 'Request stored, but the email provider rejected confirmation delivery.'
+              : 'Request stored, but confirmation email delivery failed.'
+
       return res.status(201).json({
         success: true,
-        message: 'Thanks. Our strategy team will reach out shortly.',
+        requestStored: true,
+        providerAccepted,
+        requestType,
+        message: baseMessage,
         emailStatus,
-        persistence: dbAvailable ? 'database' : 'memory',
+        emailDelivery,
+        persistence,
       })
     } catch (error) {
       console.error('Contact insert failed:', error)
@@ -315,9 +426,11 @@ function createApp({
       )
     }
 
+    if (!requireDbInProduction(res)) return
+
     try {
       let found = false
-      if (dbAvailable && typeof query === 'function') {
+      if (resolvedDbAvailable && typeof query === 'function') {
         const result = await query(
           'UPDATE nexus_contacts SET unsubscribed_at = COALESCE(unsubscribed_at, CURRENT_TIMESTAMP) WHERE unsubscribe_token = $1 RETURNING id',
           [token]
@@ -367,10 +480,12 @@ function createApp({
       return res.status(400).json({ error: 'Email and password are required.' })
     }
 
+    if (!requireDbInProduction(res)) return
+
     try {
       const normalizedEmail = String(email).trim().toLowerCase()
       let user = null
-      if (!dbAvailable || typeof query !== 'function') {
+      if (!resolvedDbAvailable || typeof query !== 'function') {
         user = inMemoryUsers.get(normalizedEmail)
         if (!user) return res.status(401).json({ error: 'Invalid email or password.' })
       } else {
@@ -389,7 +504,7 @@ function createApp({
         id: String(user.id || user.email),
         email: user.email,
         name: user.name,
-        role: user.role || 'admin',
+        role: user.role || 'researcher',
       }
       user.last_login = new Date().toISOString()
       const token = issueSessionToken(safeUser)
@@ -413,7 +528,7 @@ function createApp({
         email: payload.email,
         name: payload.name,
         picture: payload.picture,
-        role: 'admin',
+        role: 'researcher',
       }
       const token = issueSessionToken(safeUser)
       return res.json({ token, access_token: token, refresh_token: token, user: safeUser })
@@ -437,10 +552,12 @@ function createApp({
       return res.status(400).json({ error: 'Password must be at least 8 characters long.' })
     }
 
+    if (!requireDbInProduction(res)) return
+
     try {
       const passwordHash = await bcrypt.hash(String(password), 12)
       let safeUser
-      if (!dbAvailable || typeof query !== 'function') {
+      if (!resolvedDbAvailable || typeof query !== 'function') {
         if (inMemoryUsers.has(normalizedEmail)) {
           return res.status(409).json({ error: 'An account with this email already exists.' })
         }
@@ -449,7 +566,7 @@ function createApp({
           id: `usr-${crypto.randomBytes(6).toString('hex')}`,
           email: normalizedEmail,
           name: String(name).trim(),
-          role: 'admin',
+          role: 'researcher',
           password_hash: passwordHash,
           created_at: now,
           last_login: now,
@@ -462,7 +579,7 @@ function createApp({
           [String(name).trim(), normalizedEmail, passwordHash]
         )
         const row = created.rows[0]
-        safeUser = { id: String(row.id || row.email), email: row.email, name: row.name, role: 'admin' }
+        safeUser = { id: String(row.id || row.email), email: row.email, name: row.name, role: 'researcher' }
       }
 
       const token = issueSessionToken(safeUser)
@@ -476,26 +593,26 @@ function createApp({
     }
   }
 
-  app.get('/api/auth/google/state', (_req, res) => {
+  app.get('/api/auth/google/state', rejectLegacyAuthInProduction, (_req, res) => {
     if (!googleClient) {
       return res.json({ configured: false, state: null, expires_in: 0 })
     }
     return res.json({ configured: true, state: crypto.randomBytes(16).toString('hex'), expires_in: 300 })
   })
-  app.post('/api/auth/google/verify', handleGoogleIdToken)
+  app.post('/api/auth/google/verify', rejectLegacyAuthInProduction, handleGoogleIdToken)
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', rejectLegacyAuthInProduction, (req, res) => {
     if (req.body && req.body.idToken && !req.body.email) {
       return handleGoogleIdToken(req, res)
     }
     return handleEmailLogin(req, res)
   })
-  app.post('/api/v1/auth/login', handleEmailLogin)
-  app.post('/api/auth/email-login', handleEmailLogin)
-  app.post('/api/auth/register', handleRegister)
-  app.post('/api/v1/auth/register', handleRegister)
+  app.post('/api/v1/auth/login', rejectLegacyAuthInProduction, handleEmailLogin)
+  app.post('/api/auth/email-login', rejectLegacyAuthInProduction, handleEmailLogin)
+  app.post('/api/auth/register', rejectLegacyAuthInProduction, handleRegister)
+  app.post('/api/v1/auth/register', rejectLegacyAuthInProduction, handleRegister)
 
-  app.post('/api/auth/refresh', (req, res) => {
+  app.post('/api/auth/refresh', rejectLegacyAuthInProduction, (req, res) => {
     const bodyToken = req.body && req.body.refresh_token ? String(req.body.refresh_token).trim() : ''
     const headerPayload = extractBearerPayload(req)
     let payload = headerPayload
@@ -514,33 +631,38 @@ function createApp({
       email: payload.email,
       name: payload.name,
       picture: payload.picture,
-      role: payload.role || 'admin',
+      role: payload.role || 'researcher',
     }
     const token = issueSessionToken(safeUser)
     return res.json({ token, access_token: token, refresh_token: token, user: safeUser })
   })
 
-  app.post('/api/auth/forgot-password', (req, res) => {
+  app.post('/api/auth/forgot-password', rejectLegacyAuthInProduction, (req, res) => {
     const { email } = req.body || {}
     if (!email) return res.status(400).json({ error: 'Email is required.' })
     return res.json({ success: true, message: 'If an account matches this email, reset instructions have been queued.' })
   })
 
-  app.get('/api/auth/verify', (req, res) => {
-    const payload = extractBearerPayload(req)
-    if (!payload) return res.status(401).json({ error: 'Invalid or expired token.' })
-    return res.json({ valid: true, user: { id: payload.id || payload.sub, email: payload.email || payload.sub, role: payload.role || 'admin' } })
+  app.get('/api/auth/verify', requireAuth, (req, res) => {
+    const payload = req.user
+    return res.json({
+      valid: true,
+      user: {
+        id: payload.id || payload.sub,
+        email: payload.email || payload.sub,
+        role: payload.role || null,
+      },
+    })
   })
 
-  app.get('/api/auth/me', (req, res) => {
-    const payload = extractBearerPayload(req)
-    if (!payload) return res.status(401).json({ error: 'Invalid or expired token.' })
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    const payload = req.user
     return res.json({
       id: payload.id || payload.sub,
       email: payload.email,
       name: payload.name,
       picture: payload.picture,
-      role: payload.role || 'admin',
+      role: payload.role || null,
     })
   })
 
@@ -548,7 +670,31 @@ function createApp({
     return res.json({ success: true, message: 'Logged out successfully.' })
   })
 
-  // ── PREDICTION & ANALYTICS ROUTES (In-memory port of Python ML endpoints) ──
+  // ── PREDICTION & ANALYTICS ROUTES (Non-production local dev only) ──────────
+  app.use(
+    [
+      '/api/predict',
+      '/api/predict-ta',
+      '/api/predict-smiles',
+      '/api/counterfactual',
+      '/api/history',
+      '/api/stats',
+      '/api/model',
+      '/api/scenarios',
+      '/api/financial',
+      '/api/strategy',
+      '/api/market-data',
+      '/api/risk-register',
+      '/api/roadmap',
+      '/api/executive-summary',
+      '/admin/users',
+      '/admin/audit-logs',
+      '/admin/analytics',
+      '/admin/controls',
+    ],
+    requireMockAllowed
+  )
+
   app.post('/api/predict', (req, res) => {
     const { features, response } = computePrediction(req.body || {})
     const record = {
@@ -746,10 +892,10 @@ function createApp({
   // ── ADMIN ROUTES ───────────────────────────────────────────────────────────
   app.get('/admin/system-health', requireAdmin, (_req, res) => {
     res.json({
-      status: 'healthy',
-      mode: dbAvailable ? 'database' : 'in-memory',
-      auth: { oauth_configured: Boolean(googleClient), allowed_origins: ['*'] },
-      features: { database: dbAvailable, active_learning: true, llm_analyst: false, gnn: false },
+      status: resolvedDbAvailable ? 'healthy' : 'unavailable',
+      mode: resolvedDbAvailable ? 'database' : isProduction ? 'unavailable' : 'local-in-memory',
+      auth: { oauth_configured: Boolean(googleClient) },
+      features: { database: resolvedDbAvailable, active_learning: false, llm_analyst: false, gnn: false },
     })
   })
 
@@ -806,7 +952,7 @@ function createApp({
       daily_volume_7d: summary.daily_trend.map((d) => ({ date: d.date, count: d.count })),
       model_version: modelHistory[0].version,
       features_monitored: 5,
-      database_type: dbAvailable ? 'postgresql' : 'in-memory',
+      database_type: resolvedDbAvailable ? 'postgresql' : 'local-in-memory',
       total_users: inMemoryUsers.size,
       audit_events_24h: inMemoryAuditLogs.length,
       audit_anomalies_24h: inMemoryAuditLogs.filter((l) => l.status >= 500).length,
