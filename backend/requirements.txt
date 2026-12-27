@@ -37,3 +37,4 @@ opentelemetry-sdk
 opentelemetry-exporter-jaeger
 prometheus-client
 pip-audit
+reportlab

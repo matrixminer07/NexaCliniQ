@@ -382,25 +382,31 @@ def train_ensemble(X=None, y=None):
 
 def load_ensemble():
     if os.path.exists(ENSEMBLE_PATH):
-        loaded = joblib.load(ENSEMBLE_PATH)
-        if isinstance(loaded, dict) and "base_models" in loaded and "meta_model" in loaded:
-            return loaded
+        try:
+            loaded = joblib.load(ENSEMBLE_PATH)
+            if isinstance(loaded, dict) and "base_models" in loaded and "meta_model" in loaded:
+                return loaded
+        except Exception as exc:
+            logging.warning("Existing ensemble checkpoint could not be loaded; checking split artifacts or retraining: %s", exc)
 
     # Attempt loading split artifacts first.
-    split = {"base_models": {}, "model_order": []}
-    for key, fname in [("xgb", "xgb.joblib"), ("lgbm", "lgbm.joblib"), ("rf", "rf.joblib")]:
-        p = os.path.join(ENSEMBLE_DIR, fname)
-        if os.path.exists(p):
-            split["base_models"][key] = joblib.load(p)
-            split["model_order"].append(key)
-    meta_path = os.path.join(ENSEMBLE_DIR, "meta.joblib")
-    calibrator_path = os.path.join(ENSEMBLE_DIR, "calibrator.joblib")
-    if split["base_models"] and os.path.exists(meta_path):
-        split["meta_model"] = joblib.load(meta_path)
-        split["calibrator"] = joblib.load(calibrator_path) if os.path.exists(calibrator_path) else None
-        split["feature_names"] = FEATURE_NAMES
-        joblib.dump(split, ENSEMBLE_PATH)
-        return split
+    try:
+        split = {"base_models": {}, "model_order": []}
+        for key, fname in [("xgb", "xgb.joblib"), ("lgbm", "lgbm.joblib"), ("rf", "rf.joblib")]:
+            p = os.path.join(ENSEMBLE_DIR, fname)
+            if os.path.exists(p):
+                split["base_models"][key] = joblib.load(p)
+                split["model_order"].append(key)
+        meta_path = os.path.join(ENSEMBLE_DIR, "meta.joblib")
+        calibrator_path = os.path.join(ENSEMBLE_DIR, "calibrator.joblib")
+        if split["base_models"] and os.path.exists(meta_path):
+            split["meta_model"] = joblib.load(meta_path)
+            split["calibrator"] = joblib.load(calibrator_path) if os.path.exists(calibrator_path) else None
+            split["feature_names"] = FEATURE_NAMES
+            joblib.dump(split, ENSEMBLE_PATH)
+            return split
+    except Exception as exc:
+        logging.warning("Split ensemble checkpoints could not be loaded; retraining ensemble: %s", exc)
 
     return train_ensemble()
 

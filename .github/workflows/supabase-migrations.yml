@@ -57,7 +57,9 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Verify migration files and block seed or rollback scripts
         run: |
@@ -111,9 +113,9 @@ jobs:
           echo "All required Supabase secrets are present."
 
       - name: Setup official Supabase CLI
-        uses: supabase/setup-cli@v1
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
-          version: latest
+          version: "3.8.0"
 
       - name: Link Supabase project (non-interactive)
         env:
@@ -122,7 +124,8 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase link --project-ref "${SUPABASE_PROJECT_REF}" --password "${SUPABASE_DB_PASSWORD}"
+          supabase --version
+          supabase link --project-ref "${SUPABASE_PROJECT_REF}"
 
       - name: Inspect remote migration history (read-only)
         env:
@@ -130,7 +133,7 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase migration list --password "${SUPABASE_DB_PASSWORD}"
+          supabase migration list --remote
 
       - name: Run Supabase migration dry-run preview
         env:
@@ -138,7 +141,7 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase db push --dry-run --password "${SUPABASE_DB_PASSWORD}"
+          supabase db push --dry-run --remote --skip-vault
 
       - name: Apply Supabase migrations (main branch + explicit confirmation only)
         if: >-
@@ -150,8 +153,8 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           set -euo pipefail
-          supabase db push --yes --password "${SUPABASE_DB_PASSWORD}"
-          supabase migration list --password "${SUPABASE_DB_PASSWORD}"
+          supabase db push --yes --remote --skip-vault
+          supabase migration list --remote
 
       - name: Run read-only schema and security verification
         env:
@@ -208,8 +211,8 @@ jobs:
                   )
                 END AS anon_has_privilege
               FROM expected_tables et
-              LEFT JOIN pg_namespace n ON n.nspname = et.schema_name
-              LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = et.table_name AND c.relkind = 'r'
+              LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = et.schema_name
+              LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = et.table_name AND c.relkind = 'r'
             ),
             expected_views(view_name) AS (
               VALUES
@@ -224,8 +227,8 @@ jobs:
                 (c.oid IS NOT NULL) AS exists_in_db,
                 CASE WHEN c.oid IS NULL THEN false ELSE COALESCE('security_invoker=true' = ANY(c.reloptions), false) END AS security_invoker
               FROM expected_views ev
-              LEFT JOIN pg_namespace n ON n.nspname = 'public'
-              LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = ev.view_name AND c.relkind = 'v'
+              LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'public'
+              LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ev.view_name AND c.relkind = 'v'
             ),
             expected_rpcs(fn_name) AS (
               VALUES
@@ -244,8 +247,8 @@ jobs:
                 er.fn_name,
                 EXISTS (
                   SELECT 1
-                  FROM pg_proc p
-                  JOIN pg_namespace n ON n.oid = p.pronamespace
+                  FROM pg_catalog.pg_proc p
+                  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
                   WHERE n.nspname = 'public' AND p.proname = er.fn_name
                 ) AS exists_in_db
               FROM expected_rpcs er
@@ -257,11 +260,13 @@ jobs:
               (SELECT count(*)::int FROM table_audit WHERE exists_in_db AND anon_has_privilege) AS tables_with_anon_privs,
               (SELECT count(*)::int FROM view_audit WHERE exists_in_db AND security_invoker) AS security_invoker_views_present,
               (SELECT count(*)::int FROM rpc_audit WHERE exists_in_db) AS key_rpcs_present,
+              EXISTS (SELECT 1 FROM auth.users) AS has_auth_users,
+              EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'reports') AS reports_bucket_exists,
               EXISTS (
                 SELECT 1
-                FROM pg_trigger t
-                JOIN pg_class c ON c.oid = t.tgrelid
-                JOIN pg_namespace n ON n.oid = c.relnamespace
+                FROM pg_catalog.pg_trigger t
+                JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = 'auth' AND c.relname = 'users' AND t.tgname = 'on_auth_user_created' AND NOT t.tgisinternal
               ) AS signup_trigger_present,
               EXISTS (
@@ -294,7 +299,10 @@ jobs:
             console.log('Read-only schema verification summary:', JSON.stringify(summary, null, 2));
 
             if (operation !== 'apply') {
-              console.log('Dry-run complete. Re-run with operation=apply and confirm_apply=APPLY_PRODUCTION_MIGRATIONS to apply.');
+              if (summary.has_auth_users || summary.reports_bucket_exists || summary.signup_trigger_present || summary.total_tables_present > 0) {
+                console.log('::warning::Existing Supabase objects or accounts detected. Review the project and pending migrations before applying.');
+              }
+              console.log('Dry run complete. Check the project, history, and pending SQL files before choosing apply.');
               return;
             }
 
