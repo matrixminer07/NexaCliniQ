@@ -14,7 +14,7 @@ NexaCliniQ is a pharmaceutical R&D financial scenario planning workspace built w
 
 Early-stage R&D teams often model program NPVs in spreadsheets where overwriting one cell silently erases prior assumptions, makes revision comparisons error-prone, and leaves exported reports unverified. NexaCliniQ keeps calculations explicit and auditable:
 
-- Every calculation executes in PostgreSQL `NUMERIC` arithmetic (not floating-point estimates in the browser).
+- Saved financial revisions use PostgreSQL `NUMERIC` arithmetic. The public one-year example calculates locally in integer cents using JavaScript `BigInt`.
 - Every saved edit appends an **immutable revision** (`v1`, `v2`, ...) rather than overwriting history.
 - Revisions can be compared side by side against a selectable baseline with explicit delta signs and mixed-currency/mixed-method guards.
 - Exported CSV and JSON reports are stored in private owner-scoped Storage, checksummed with Web Crypto SHA-256, CSV formula-neutralized, and downloaded as verified same-origin Blobs.

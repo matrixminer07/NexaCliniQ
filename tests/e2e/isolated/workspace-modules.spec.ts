@@ -360,7 +360,7 @@ test.describe('MODE A (Isolated) — Risk Register, Roadmap, Saved Comparisons &
     // Refresh preserves active tab
     await page.reload()
     await expect(page).toHaveURL(/\/app\?tab=compare$/)
-    await expect(page.getByRole('heading', { name: 'Compare Compounds' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 2, name: 'Compare Compounds', exact: true })).toBeVisible()
 
     // Browser Back and Forward sync URL and active tab cleanly
     await page.goBack()

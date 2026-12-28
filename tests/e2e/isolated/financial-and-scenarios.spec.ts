@@ -163,13 +163,20 @@ test.describe('MODE A (Isolated) — Financial Planning, Saved Scenarios & Histo
 
     await harness.attachToPage(page)
 
-    // Inject artificial latency ONLY on Orphan Asset Base's async notes & single-scenario fetch
-    // to prove rapid out-of-order scenario opens never overwrite the newer scenario selection.
-    let delayBaseNotesOnce = true
+    // Hold ONLY Orphan Asset Base's first notes request open until the newer
+    // scenario selection is active, proving the loading banner clears and late
+    // notes never overwrite the newer selection.
+    const isBaseNotes = (url: string) =>
+      url.includes('/rest/v1/notes') && url.includes(String(baseRev.scenario_id))
+    let releaseNotes!: () => void
+    const notesGate = new Promise<void>((resolve) => {
+      releaseNotes = resolve
+    })
+    let heldBaseNotesOnce = false
     await page.route('**/rest/v1/notes**', async (route) => {
-      if (delayBaseNotesOnce && route.request().url().includes(String(baseRev.scenario_id))) {
-        delayBaseNotesOnce = false
-        await new Promise((resolve) => setTimeout(resolve, 350))
+      if (!heldBaseNotesOnce && isBaseNotes(route.request().url())) {
+        heldBaseNotesOnce = true
+        await notesGate
       }
       await route.fallback()
     })
@@ -182,18 +189,27 @@ test.describe('MODE A (Isolated) — Financial Planning, Saved Scenarios & Histo
 
     // Open Orphan Asset Base into Financial Planning (slow notes response in flight),
     // then immediately switch to Orphan Asset Archive Target in the revision table.
+    const notesStarted = page.waitForRequest((request) => isBaseNotes(request.url()))
     const baseCard = page.locator('article').filter({ hasText: 'Orphan Asset Base' })
-    await baseCard.getByRole('button', { name: 'Open', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Financial Planning', exact: true, level: 2 })).toBeVisible()
-    await expect(page.getByLabel('Scenario name')).toHaveValue('Orphan Asset Base')
+    let firstNotesRequest: Awaited<typeof notesStarted>
+    try {
+      await baseCard.getByRole('button', { name: 'Open', exact: true }).click()
+      firstNotesRequest = await notesStarted
+      await expect(page.getByRole('heading', { name: 'Financial Planning', exact: true, level: 2 })).toBeVisible()
+      await expect(page.getByLabel('Scenario name')).toHaveValue('Orphan Asset Base')
 
-    const targetRow = page.locator('tbody tr', { hasText: 'Orphan Asset Archive Target' }).first()
-    await expect(targetRow).toBeVisible()
-    await targetRow.getByRole('button', { name: 'Open', exact: true }).click()
-    await expect(page.getByLabel('Scenario name')).toHaveValue('Orphan Asset Archive Target')
-    await expect(page.getByText('Note belonging strictly to Archive Target')).toBeVisible()
-    // Wait past the delayed Base notes response and verify Archive Target remains intact without stale note overwrite
-    await page.waitForTimeout(450)
+      const targetRow = page.locator('tbody tr', { hasText: 'Orphan Asset Archive Target' }).first()
+      await expect(targetRow).toBeVisible()
+      await targetRow.getByRole('button', { name: 'Open', exact: true }).click()
+      await expect(page.getByLabel('Scenario name')).toHaveValue('Orphan Asset Archive Target')
+      await expect(page.getByText('Note belonging strictly to Archive Target')).toBeVisible()
+      await expect(page.getByText('Opening selected scenario…', { exact: true })).toHaveCount(0)
+    } finally {
+      releaseNotes()
+    }
+    const firstResponse = await firstNotesRequest.response()
+    expect(firstResponse?.ok()).toBe(true)
+    await firstResponse?.finished()
     await expect(page.getByLabel('Scenario name')).toHaveValue('Orphan Asset Archive Target')
     await expect(page.getByText('Note belonging strictly to Archive Target')).toBeVisible()
     await expect(page.getByText('Note belonging strictly to Orphan Asset Base')).toHaveCount(0)

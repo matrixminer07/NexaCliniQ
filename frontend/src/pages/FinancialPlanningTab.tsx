@@ -253,6 +253,10 @@ export function FinancialPlanningTab() {
   const downloadGuardRef = useRef(createDownloadGuard())
   const mountedRef = useRef(true)
   const openRequestSeqRef = useRef(0)
+  const beginOpenRequest = useCallback((opening = false) => {
+    setOpeningScenario(opening)
+    return ++openRequestSeqRef.current
+  }, [])
   const workspaceRequestSeqRef = useRef(0)
   const isDirtyRef = useRef(false)
   const hasHydratedProjectDefaultRef = useRef(false)
@@ -298,7 +302,7 @@ export function FinancialPlanningTab() {
   // Clear private state on sign-out or user switch
   useEffect(() => {
     if (!isAuthenticated || !user?.id) {
-      openRequestSeqRef.current += 1
+      beginOpenRequest()
       workspaceRequestSeqRef.current += 1
       setProjects([])
       setAllTags([])
@@ -319,7 +323,7 @@ export function FinancialPlanningTab() {
       hasHydratedProjectDefaultRef.current = false
       clearPendingSaveKey()
     }
-  }, [clearPendingSaveKey, isAuthenticated, user?.id])
+  }, [beginOpenRequest, clearPendingSaveKey, isAuthenticated, user?.id])
 
   const currentEditorSnapshot = useMemo(
     () =>
@@ -446,7 +450,7 @@ export function FinancialPlanningTab() {
         if (options?.keepSelectedRevisionId) {
           const match = historyRes.items.find((r) => r.revision_id === options.keepSelectedRevisionId)
           if (match) {
-            const metaSeq = ++openRequestSeqRef.current
+            const metaSeq = beginOpenRequest()
             setSelectedRevision(match)
             setActiveScenarioStatus(match.scenario_status)
             setExpectedRevisionNum(match.current_revision_num)
@@ -462,7 +466,7 @@ export function FinancialPlanningTab() {
         }
       }
     },
-    [adapter, appliedFilters, captureSnapshot, configured, isAuthenticated, loadScenarioMeta, page]
+    [adapter, appliedFilters, beginOpenRequest, captureSnapshot, configured, isAuthenticated, loadScenarioMeta, page]
   )
 
   useEffect(() => {
@@ -472,7 +476,7 @@ export function FinancialPlanningTab() {
 
   const commitOpenRevision = useCallback(
     async (rev: FinancialRevisionRecord, inheritedSeq?: number) => {
-      const requestSeq = inheritedSeq ?? ++openRequestSeqRef.current
+      const requestSeq = inheritedSeq ?? beginOpenRequest()
       if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return
       setPendingSwitchAction(null)
       setRetryOpenScenarioId(null)
@@ -517,7 +521,7 @@ export function FinancialPlanningTab() {
         }
       }
     },
-    [captureSnapshot, clearPendingSaveKey, loadScenarioMeta, resetSaveMessages]
+    [beginOpenRequest, captureSnapshot, clearPendingSaveKey, loadScenarioMeta, resetSaveMessages]
   )
 
   const openRevision = useCallback(
@@ -539,8 +543,7 @@ export function FinancialPlanningTab() {
   const fetchAndOpenScenarioById = useCallback(
     async (targetId: string, options?: { bypassDirtyGuard?: boolean }) => {
       if (!configured || !isAuthenticated) return
-      const requestSeq = ++openRequestSeqRef.current
-      setOpeningScenario(true)
+      const requestSeq = beginOpenRequest(true)
       setRetryOpenScenarioId(null)
       setLoadError(null)
       try {
@@ -572,7 +575,7 @@ export function FinancialPlanningTab() {
         }
       }
     },
-    [adapter, configured, isAuthenticated, openRevision]
+    [adapter, beginOpenRequest, configured, isAuthenticated, openRevision]
   )
 
   useEffect(() => {
@@ -584,7 +587,7 @@ export function FinancialPlanningTab() {
   }, [configured, fetchAndOpenScenarioById, isAuthenticated, pendingOpenScenarioId, setPendingOpenScenarioId])
 
   function commitStartNewScenario() {
-    openRequestSeqRef.current += 1
+    beginOpenRequest()
     setPendingSwitchAction(null)
     setRetryOpenScenarioId(null)
     resetSaveMessages()
@@ -800,7 +803,7 @@ export function FinancialPlanningTab() {
       await refreshWorkspace({ targetPage: 1 })
 
       if (confirmedRow) {
-        const metaSeq = ++openRequestSeqRef.current
+        const metaSeq = beginOpenRequest()
         const hydrated = hydrateFormFromRevision(confirmedRow)
         setSelectedRevision(confirmedRow)
         setActiveScenarioId(confirmedRow.scenario_id)

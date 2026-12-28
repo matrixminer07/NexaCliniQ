@@ -295,6 +295,28 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
     }
   })
 
+  test('TEST 22: a direct example link opens the calculator below the fixed header', async ({ page }) => {
+    for (const routePath of ['/#example', '/intro#example']) {
+      await page.goto(routePath)
+      const heading = page
+        .locator('#example')
+        .getByRole('heading', { level: 2, name: 'See how a revision changes NPV', exact: true })
+      await expect(heading).toBeVisible()
+      await expect(heading).toBeInViewport({ ratio: 1 })
+      await expect
+        .poll(async () => {
+          const [headingBox, headerBox] = await Promise.all([
+            heading.boundingBox(),
+            page.locator('header').first().boundingBox(),
+          ])
+          if (!headingBox || !headerBox) return false
+          return headingBox.y >= headerBox.y + headerBox.height
+        })
+        .toBe(true)
+      await expect(page.getByTestId('demo-revised-npv')).toHaveText('$10.00')
+    }
+  })
+
   test('TEST 20: Interactive homepage NPV demo computes exact values, syncs slider/keyboard, handles invalid input & reset, makes zero storage/network writes, and works cleanly on desktop and mobile', async ({
     page,
     context,

@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import Particles, { initParticlesEngine } from '@tsparticles/react'
 import { loadSlim } from '@tsparticles/slim'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { api, type AnalysisResponse, type StrategyFeedOption } from '@/services/api'
 import { NpvInteractiveExample } from '@/components/landing/NpvInteractiveExample'
@@ -133,6 +133,7 @@ const FOCUS_RING =
 
 export function LandingPage() {
   const { loading: authLoading } = useAuth()
+  const { hash } = useLocation()
   const hasOptionalService = Boolean(api.config.nodeApiBaseUrl)
   const [showNavbarBorder, setShowNavbarBorder] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -159,6 +160,16 @@ export function LandingPage() {
     }
     return base
   }, [hasOptionalService])
+
+  // On a cold visit the browser may resolve the fragment before React
+  // mounts the page. Only scroll to the public sections in the navigation.
+  useEffect(() => {
+    if (!hash || !navLinks.some((link) => link.href === hash)) return
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start', behavior: 'instant' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [hash, navLinks])
 
   useEffect(() => {
     const video = heroVideoRef.current

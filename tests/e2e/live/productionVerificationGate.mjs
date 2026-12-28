@@ -514,7 +514,7 @@ async function runPublicSmokeCheck() {
     process.exit(1)
   }
 
-  const { chromium } = await import('@playwright/test')
+  const { chromium, expect } = await import('@playwright/test')
   const executablePath = await resolveChromiumExecutablePath(chromium)
   const browser = await chromium.launch({
     headless: true,
@@ -536,14 +536,15 @@ async function runPublicSmokeCheck() {
     if (!homeResp || homeResp.status() >= 400 || homeOrigin !== APPROVED_PRODUCTION_ORIGIN) {
       throw new Error('HOME_ORIGIN_OR_STATUS_CHECK_FAILED')
     }
-    const heroHeadingVisible = await page
-      .getByRole('heading', { level: 1, name: /Plan your next\s+R&D investment/i })
-      .isVisible({ timeout: 15_000 })
-      .catch(() => false)
-    const videoSourceCount = await page
-      .locator('video source[src="/videos/intro-hero-landscape-v2.mp4"]')
-      .count()
-    if (!heroHeadingVisible || videoSourceCount !== 1) {
+    const ready = { timeout: 15_000 }
+    try {
+      await expect(
+        page.getByRole('heading', { level: 1, name: /Plan your next\s+R&D investment/i })
+      ).toBeVisible(ready)
+      await expect(
+        page.locator('video source[src="/videos/intro-hero-landscape-v2.mp4"]')
+      ).toHaveCount(1, ready)
+    } catch {
       throw new Error('HERO_CONTENT_CHECK_FAILED')
     }
 
@@ -559,20 +560,20 @@ async function runPublicSmokeCheck() {
       throw new Error('LOGIN_ORIGIN_OR_STATUS_CHECK_FAILED')
     }
 
-    const loginFormReady =
-      (await page
-        .getByRole('heading', { name: 'Welcome back', exact: true })
-        .isVisible({ timeout: 15_000 })
-        .catch(() => false)) &&
-      (await page.getByLabel('Work email').isVisible().catch(() => false)) &&
-      (await page.getByLabel('Password', { exact: true }).isVisible().catch(() => false)) &&
-      (await page
-        .getByRole('button', { name: 'Sign in to NexaCliniQ', exact: true })
-        .isVisible()
-        .catch(() => false))
-
-    if (!loginFormReady) {
+    try {
+      await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible(ready)
+      await expect(page.getByLabel('Work email')).toBeVisible(ready)
+      await expect(page.getByLabel('Password', { exact: true })).toBeVisible(ready)
+      await expect(
+        page.getByRole('button', { name: 'Sign in to NexaCliniQ', exact: true })
+      ).toBeVisible(ready)
+    } catch {
       throw new Error('LOGIN_FORM_CHECK_FAILED')
+    }
+
+    const finalLoginUrl = new URL(page.url())
+    if (finalLoginUrl.origin !== APPROVED_PRODUCTION_ORIGIN || finalLoginUrl.pathname !== '/login') {
+      throw new Error('LOGIN_ORIGIN_OR_STATUS_CHECK_FAILED')
     }
 
     await context.close()
