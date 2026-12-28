@@ -8,11 +8,11 @@
     "node-backend"
   ],
   "scripts": {
-    "dev": "node -e \"const fs=require('fs'),{execSync}=require('child_process');const hasVite=fs.existsSync('node_modules/.bin/vite')||fs.existsSync('frontend/node_modules/.bin/vite');const hasExpress=fs.existsSync('node_modules/express')||fs.existsSync('node-backend/node_modules/express');if(!hasVite||!hasExpress)execSync('npm ci',{stdio:'inherit'});\" && npm run build --workspace=frontend && node node-backend/src/index.js",
-    "build": "npm run build --workspace=frontend",
+    "dev": "node -e \"const fs=require('fs'),{execSync}=require('child_process');const hasVite=fs.existsSync('node_modules/.bin/vite')||fs.existsSync('frontend/node_modules/.bin/vite');const hasExpress=fs.existsSync('node_modules/express')||fs.existsSync('node-backend/node_modules/express');if(!hasVite||!hasExpress)execSync('npm ci',{stdio:'inherit'});\" && npm run build --workspace=nexacliniq-frontend && node node-backend/src/index.js",
+    "build": "npm run build --workspace=nexacliniq-frontend",
     "start": "node node-backend/src/index.js",
-    "typecheck": "npm run typecheck --workspace=frontend",
-    "lint": "npm run lint --workspace=frontend",
+    "typecheck": "npm run typecheck --workspace=nexacliniq-frontend",
+    "lint": "npm run lint --workspace=nexacliniq-frontend",
     "test:adapters": "node --test tests/adapters.test.mjs",
     "test:supabase": "node --test tests/supabase-migrations.test.mjs",
     "test:auth": "node --test tests/auth-flows.test.mjs",

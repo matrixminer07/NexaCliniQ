@@ -175,6 +175,48 @@ npm run test:e2e:live
 | **LIVE-03** | 1. Validates User 1 and User 2 emails & identities are distinct and both hold strictly `researcher` role in two independent browser contexts.<br>2. User 1 creates private risk `[E2E-ISO-U1-<12-hex>]`; User 2 creates positive-control risk `[E2E-ISO-U2-<12-hex>]` (capturing both UUIDs).<br>3. Before reload AND after full reload in BOTH directions: waits for HTTP `200` `GET /rest/v1/risk_register_items` list response + unfiltered settled UI (`loadRiskRegisterWithVerifiedListResponse`), confirms each user sees its own risk (`count === 1` + ID in payload) and zero visibility of the other user's risk (`count === 0` + ID absent from payload).<br>4. `try/finally` deletes both tracked risks, verifies absence after reload, and closes both contexts. | Same as `LIVE-02` + `E2E_SECOND_USER_EMAIL`, `E2E_SECOND_USER_PASSWORD` | Exercises live browser cross-user isolation on `risk_register_items` only (does not by itself prove every other table, RPC, or Storage policy — full multi-table RLS remains verified in `supabase/tests/rls_and_constraints.sql`). |
 | **LIVE-04** | 1. Verifies signed-in account holds strictly `researcher` role on approved origin before writes.<br>2. Creates and selects a dedicated run-scoped project `[E2E-FIN-<12-hex>] Financial Verification Project` (supports empty and populated accounts).<br>3. Runs all **4 mandatory NPV reference cases** (`$0.00`, `$10.00`, `$4.13`, `-$20.00`) through live PostgreSQL `save_financial_scenario_revision` RPC, asserting HTTP `200` server RPC result, currency, rounding, negative sign, and displayed UI amount.<br>4. Reopens Case 1 via `Saved Scenarios` → `Open`, confirms hydrated inputs (`100`, `[110]`, `10%`), changes inflow to `121`, commits immutable **revision 2** (`$10.00`, same `scenario_id`, distinct from Case 2), reloads, and verifies `v1` stays `$0.00` and `v2` is `$10.00` in **History & Reports**.<br>5. Reopens Case 1 (`v2`), adds harmless formula-prefix analyst note (`=SUM(1,2) safe csv probe`), exports **JSON** and **CSV** from **Financial Planning** (verifying 1 download event each, full JSON/CSV provenance, safe CSV escaping `'=SUM(1,2)...`, unchanged `/app` URL, no extra tab, no raw JSON navigation, and full 64-char SHA-256 digests).<br>6. Downloads the exact same `v2` **JSON** and **CSV** files from **History & Reports** and asserts full 64-char SHA-256 & byte-length equality with the Financial Planning exports (removing temp local downloads automatically).<br>7. `try/finally` archives all 4 run scenarios and the dedicated test project by exact captured IDs, then verifies absence after full reload. | Same as `LIVE-01` + `E2E_ALLOW_LIVE_WRITES=true` | JPY 0-decimal rounding, `40001` concurrent-edit conflict, mixed-currency comparison, and mobile/landing live checks remain covered in `MODE A` (`TEST 09`, `TEST 15`, `TEST 16`) or manual spot-check. |
 
+### 6A. Manual GitHub Actions Production Verification (`.github/workflows/production-verification.yml`)
+
+**Current Live Execution Status:** `NOT RUN` (workflow validated locally; awaits owner review, sync to `main`, and manual GitHub Actions execution).
+
+To run authenticated live checks against `https://nexa-clini-q.vercel.app` without placing credentials into AI Studio, prompts, source code, or workflow inputs, use the manual **`NexaCliniQ Production Verification`** workflow (`.github/workflows/production-verification.yml`), enforced by `tests/e2e/live/productionVerificationGate.mjs` and `tests/e2e/live/safeLiveReporter.cjs`.
+
+#### 1. One-Time GitHub Environment Setup (`production-qa`)
+
+1. Open the GitHub repository → **Settings → Environments → New environment** and create **`production-qa`**.
+2. Under **Deployment branches and tags**, select **Selected branches and tags** and add a rule restricting deployments strictly to **`main`**. (Optionally enable required reviewers.)
+3. Under **Environment secrets** (inside `production-qa`), configure these four secrets using **two dedicated, confirmed `researcher` test accounts** — **never** customer accounts, admin accounts, `SUPABASE_SERVICE_ROLE_KEY`, database passwords, or management tokens:
+   - `E2E_TEST_EMAIL` — Primary confirmed researcher test account email (**required for `auth` and `full`**)
+   - `E2E_TEST_PASSWORD` — Primary confirmed researcher test account password (**required for `auth` and `full`**)
+   - `E2E_SECOND_USER_EMAIL` — Second distinct confirmed researcher test account email (**required for `full` only**; must differ from `E2E_TEST_EMAIL` case-insensitively)
+   - `E2E_SECOND_USER_PASSWORD` — Second researcher test account password (**required for `full` only**)
+4. **Do NOT store `E2E_BASE_URL` or `E2E_ALLOW_LIVE_WRITES`** in GitHub environment secrets/variables, `.env`, `GITHUB_ENV`, or Vercel. The workflow hardcodes the sole approved origin (`https://nexa-clini-q.vercel.app`) and sets `E2E_ALLOW_LIVE_WRITES=false` on `LIVE-01` and `E2E_ALLOW_LIVE_WRITES=true` only on gated `LIVE-02`–`LIVE-04` steps during a confirmed `full` run.
+
+#### 2. Pre-Dispatch Verification & Execution Order
+
+1. **Review the commit on `main`:** Inspect the commit diff in GitHub **Commits** (`matrixminer07/NexaCliniQ` on `main`).
+2. **Confirm CI is green:** Open **GitHub Actions → `CI`** and confirm the workflow succeeded on that exact `main` commit SHA.
+3. **Confirm Vercel production source SHA:** Open the Vercel project dashboard for `https://nexa-clini-q.vercel.app` and verify the active Production deployment's Git source SHA matches the reviewed `main` commit SHA. *(A public browser smoke check confirms the expected hero and `/login` form on the approved origin, but cannot prove which Git SHA Vercel is serving.)*
+4. **Run read-only `auth` verification first (`LIVE-01` only):**
+   - Go to **GitHub Actions → `NexaCliniQ Production Verification` → Run workflow**.
+   - Select **Branch: `main`**, **mode: `auth`**, and leave **`confirmation` blank**.
+   - Only `E2E_TEST_EMAIL` and `E2E_TEST_PASSWORD` are used; `E2E_ALLOW_LIVE_WRITES` remains `"false"`.
+   - Wait for the run to complete and inspect the redacted Job Summary confirming `LIVE-01` = `PASSED` (1 matching test in `live-chromium`, 1 attempt, 0 retries, exit code 0).
+5. **Only after a real `PASSED` `auth` run, dispatch a separate `full` run (`LIVE-01` → `LIVE-02` → `LIVE-03` → `LIVE-04`):**
+   - Go to **GitHub Actions → `NexaCliniQ Production Verification` → Run workflow**.
+   - Select **Branch: `main`**, **mode: `full`**, and enter **`RUN-WRITE-TESTS`** exactly in **`confirmation`** (never enter a password or secret into `confirmation`).
+   - `full` mode runs `LIVE-01` again with `E2E_ALLOW_LIVE_WRITES=false` first and requires a fresh `LIVE-01` pass in the same run before executing `LIVE-02`, `LIVE-03`, and `LIVE-04` sequentially with zero retries (`--workers=1 --retries=0`). Any failure, skip, timeout, retry, or malformed evidence stops subsequent steps immediately.
+   - **Retained-data consequences:** On a passing `full` run, `try/finally` hard-deletes run-tagged risks/milestones and archives the 4 run scenarios and dedicated test project by captured IDs, then verifies absence after reload. By database design, archived `projects`, archived `scenarios`, `scenario_revisions`, `report_metadata`, private Storage files under `<owner_id>/financial/...`, and `audit_events` **remain retained** in production (never claim all production data was erased).
+   - **Interrupted or failed `full` run follow-up:** If a `full` run fails or is cancelled mid-write, the summary marks cleanup as **`UNKNOWN`**. Sign in manually to the dedicated researcher test account(s), match the workflow run label (`gh-run-<id>-attempt-<n>`) timestamp, locate only records prefixed with `[E2E-WS-]`, `[E2E-ISO-U1-]`, `[E2E-ISO-U2-]`, or `[E2E-FIN-]`, delete matching test risks/milestones, and archive matching test scenarios/projects. Never bulk-delete or touch real user records.
+
+#### 3. Flows Requiring Separate Manual Verification
+
+Neither `auth` nor `full` mode covers the following production flows; verify them separately by hand on `https://nexa-clini-q.vercel.app`:
+
+- **`/auth/callback`** — New-account email confirmation flow using a dedicated test inbox.
+- **`/auth/reset-password`** — Password recovery email link and password update flow.
+- **`/admin-site`** — Positive admin console verification using a separate authorized `admin` account (never stored in `production-qa`).
+
 ---
 
 ## 7. Environment Variable Configuration

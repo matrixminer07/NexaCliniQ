@@ -1,0 +1,284 @@
+name: NexaCliniQ Production Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Verification mode: auth (read-only LIVE-01) or full (LIVE-01 then write-enabled LIVE-02..LIVE-04)"
+        type: choice
+        required: true
+        default: "auth"
+        options:
+          - auth
+          - full
+      confirmation:
+        description: "Required ONLY for full mode: type RUN-WRITE-TESTS exactly (leave blank for auth; never enter secrets)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexacliniq-production-verification
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Production Verification (${{ inputs.mode }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production-qa
+    timeout-minutes: 25
+    steps:
+      - name: Checkout main at pinned event SHA
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Validate branch, mode, and write confirmation gate
+        id: gate
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          VERIFICATION_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs validate-inputs
+
+      - name: Install lockfile dependencies
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Install Playwright Chromium browser
+        run: |
+          set -euo pipefail
+          npx --no-install playwright install --with-deps chromium
+
+      - name: Verify live test discovery (zero execution, no credentials)
+        env:
+          E2E_ALLOW_LIVE_WRITES: "false"
+        run: |
+          set -euo pipefail
+          for test_id in LIVE-01 LIVE-02 LIVE-03 LIVE-04; do
+            list_output="$(npm run test:e2e:live -- --list --grep "${test_id}:")"
+            match_count="$(printf '%s\n' "${list_output}" | grep -c "\[live-chromium\].*${test_id}:" || true)"
+            if [ "${match_count}" -ne 1 ]; then
+              echo "::error::Expected exactly 1 discovered test for ${test_id} in live-chromium, found ${match_count}."
+              exit 1
+            fi
+            echo "Discovered ${test_id} in live-chromium (1 match)."
+          done
+
+      - name: Public production browser smoke check (no credentials)
+        id: public_smoke
+        env:
+          E2E_BASE_URL: "https://nexa-clini-q.vercel.app"
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs public-smoke
+
+      - name: Validate primary researcher credentials (auth mode)
+        if: inputs.mode == 'auth'
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs validate-credentials --mode auth
+
+      - name: Validate primary and secondary researcher credentials (full mode)
+        if: inputs.mode == 'full'
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+          E2E_SECOND_USER_EMAIL: ${{ secrets.E2E_SECOND_USER_EMAIL }}
+          E2E_SECOND_USER_PASSWORD: ${{ secrets.E2E_SECOND_USER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs validate-credentials --mode full
+
+      - name: Run LIVE-01 (read-only auth, sessions, redirects, researcher restrictions)
+        id: live_01
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          E2E_BASE_URL: "https://nexa-clini-q.vercel.app"
+          E2E_ALLOW_LIVE_WRITES: "false"
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs run-live --test-id LIVE-01
+
+      - name: Run LIVE-02 (opt-in workspace CRUD persistence and scoped cleanup)
+        id: live_02
+        if: >-
+          inputs.mode == 'full' &&
+          inputs.confirmation == 'RUN-WRITE-TESTS' &&
+          steps.live_01.outputs.passed == 'true'
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          LIVE_01_PASSED: ${{ steps.live_01.outputs.passed }}
+          E2E_BASE_URL: "https://nexa-clini-q.vercel.app"
+          E2E_ALLOW_LIVE_WRITES: "true"
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs run-live --test-id LIVE-02
+
+      - name: Run LIVE-03 (opt-in two-user RLS isolation with bidirectional positive controls)
+        id: live_03
+        if: >-
+          inputs.mode == 'full' &&
+          inputs.confirmation == 'RUN-WRITE-TESTS' &&
+          steps.live_01.outputs.passed == 'true' &&
+          steps.live_02.outputs.passed == 'true'
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          LIVE_01_PASSED: ${{ steps.live_01.outputs.passed }}
+          E2E_BASE_URL: "https://nexa-clini-q.vercel.app"
+          E2E_ALLOW_LIVE_WRITES: "true"
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+          E2E_SECOND_USER_EMAIL: ${{ secrets.E2E_SECOND_USER_EMAIL }}
+          E2E_SECOND_USER_PASSWORD: ${{ secrets.E2E_SECOND_USER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs run-live --test-id LIVE-03
+
+      - name: Run LIVE-04 (opt-in PostgreSQL NPV cases, v1/v2 history, and dual-screen SHA-256 report parity)
+        id: live_04
+        if: >-
+          inputs.mode == 'full' &&
+          inputs.confirmation == 'RUN-WRITE-TESTS' &&
+          steps.live_01.outputs.passed == 'true' &&
+          steps.live_02.outputs.passed == 'true' &&
+          steps.live_03.outputs.passed == 'true'
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          LIVE_01_PASSED: ${{ steps.live_01.outputs.passed }}
+          E2E_BASE_URL: "https://nexa-clini-q.vercel.app"
+          E2E_ALLOW_LIVE_WRITES: "true"
+          E2E_TEST_EMAIL: ${{ secrets.E2E_TEST_EMAIL }}
+          E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node tests/e2e/live/productionVerificationGate.mjs run-live --test-id LIVE-04
+
+      - name: Publish redacted verification summary
+        if: always()
+        env:
+          VERIFICATION_MODE: ${{ inputs.mode }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          WORKFLOW_REF: ${{ github.ref }}
+          RUN_LABEL: gh-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          JOB_STATUS: ${{ job.status }}
+          SMOKE_OUTCOME: ${{ steps.public_smoke.outcome }}
+          LIVE_01_STATUS: ${{ steps.live_01.outputs.status }}
+          LIVE_01_DURATION: ${{ steps.live_01.outputs.duration_ms }}
+          LIVE_01_DIAG: ${{ steps.live_01.outputs.diagnostic }}
+          LIVE_01_OUTCOME: ${{ steps.live_01.outcome }}
+          LIVE_02_STATUS: ${{ steps.live_02.outputs.status }}
+          LIVE_02_DURATION: ${{ steps.live_02.outputs.duration_ms }}
+          LIVE_02_DIAG: ${{ steps.live_02.outputs.diagnostic }}
+          LIVE_02_OUTCOME: ${{ steps.live_02.outcome }}
+          LIVE_03_STATUS: ${{ steps.live_03.outputs.status }}
+          LIVE_03_DURATION: ${{ steps.live_03.outputs.duration_ms }}
+          LIVE_03_DIAG: ${{ steps.live_03.outputs.diagnostic }}
+          LIVE_03_OUTCOME: ${{ steps.live_03.outcome }}
+          LIVE_04_STATUS: ${{ steps.live_04.outputs.status }}
+          LIVE_04_DURATION: ${{ steps.live_04.outputs.duration_ms }}
+          LIVE_04_DIAG: ${{ steps.live_04.outputs.diagnostic }}
+          LIVE_04_OUTCOME: ${{ steps.live_04.outcome }}
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('node:fs');
+
+          function row(id, outcome, status, duration, diag) {
+            let finalStatus = 'NOT RUN';
+            if (status) {
+              finalStatus = status;
+            } else if (outcome === 'cancelled') {
+              finalStatus = 'CANCELLED';
+            } else if (outcome === 'failure') {
+              finalStatus = 'FAILED';
+            }
+            const durText = duration ? `${duration} ms` : '—';
+            const diagText = diag || (outcome === 'cancelled' ? 'interrupted' : '—');
+            return `| ${id} | ${finalStatus} | ${durText} | ${diagText} |`;
+          }
+
+          const mode = process.env.VERIFICATION_MODE || 'unknown';
+          const jobStatus = process.env.JOB_STATUS || 'unknown';
+          const smokeStatus = process.env.SMOKE_OUTCOME === 'success' ? 'PASSED' : (process.env.SMOKE_OUTCOME || 'NOT RUN').toUpperCase();
+
+          const writeStepRan = ['success', 'failure', 'cancelled'].some((s) =>
+            [process.env.LIVE_02_OUTCOME, process.env.LIVE_03_OUTCOME, process.env.LIVE_04_OUTCOME].includes(s)
+          );
+          const allWritesPassed =
+            mode === 'full' &&
+            process.env.LIVE_02_STATUS === 'PASSED' &&
+            process.env.LIVE_03_STATUS === 'PASSED' &&
+            process.env.LIVE_04_STATUS === 'PASSED' &&
+            jobStatus === 'success';
+
+          let cleanupNote;
+          if (mode === 'auth') {
+            cleanupNote = 'Not applicable (read-only auth mode; E2E_ALLOW_LIVE_WRITES=false).';
+          } else if (allWritesPassed) {
+            cleanupNote =
+              'Scoped try/finally cleanup and post-reload absence checks succeeded for LIVE-02, LIVE-03, and LIVE-04. ' +
+              'Immutable database history (archived scenarios/project, scenario_revisions, report_metadata, private report files, and audit_events) remains retained by design.';
+          } else if (writeStepRan) {
+            cleanupNote =
+              `UNKNOWN (job status: ${jobStatus}). If a write step failed, timed out, or was cancelled, the owner must sign in to the dedicated researcher test account(s) ` +
+              `and inspect records created near this run (${process.env.RUN_LABEL}) tagged with [E2E-WS-], [E2E-ISO-U1-], [E2E-ISO-U2-], or [E2E-FIN-]: ` +
+              'delete only matching test risks/milestones and archive only matching test scenarios/projects. Never bulk-delete or touch real user records.';
+          } else {
+            cleanupNote = 'No write steps executed.';
+          }
+
+          const lines = [
+            '## NexaCliniQ Production Verification Summary',
+            '',
+            `- **Workflow SHA:** \`${process.env.WORKFLOW_SHA}\``,
+            `- **Branch Ref:** \`${process.env.WORKFLOW_REF}\``,
+            `- **Mode:** \`${mode}\``,
+            `- **Run Label:** \`${process.env.RUN_LABEL}\``,
+            '- **Approved Target Origin:** `https://nexa-clini-q.vercel.app`',
+            `- **Public Smoke Check:** \`${smokeStatus}\` *(note: a public browser smoke check cannot verify the deployed Vercel Git SHA; operator must verify the Vercel production deployment SHA prior to dispatch)*`,
+            '',
+            '| Test ID | Result | Duration | Diagnostic Category |',
+            '| :--- | :--- | :--- | :--- |',
+            row('LIVE-01', process.env.LIVE_01_OUTCOME, process.env.LIVE_01_STATUS, process.env.LIVE_01_DURATION, process.env.LIVE_01_DIAG),
+            row('LIVE-02', process.env.LIVE_02_OUTCOME, process.env.LIVE_02_STATUS, process.env.LIVE_02_DURATION, process.env.LIVE_02_DIAG),
+            row('LIVE-03', process.env.LIVE_03_OUTCOME, process.env.LIVE_03_STATUS, process.env.LIVE_03_DURATION, process.env.LIVE_03_DIAG),
+            row('LIVE-04', process.env.LIVE_04_OUTCOME, process.env.LIVE_04_STATUS, process.env.LIVE_04_DURATION, process.env.LIVE_04_DIAG),
+            '',
+            '### Cleanup & Retention Status',
+            cleanupNote,
+            '',
+            '### Scope Limits (Requires Separate Manual Verification)',
+            '- Automated `LIVE-01` does not verify email confirmation (`/auth/callback`), password recovery (`/auth/reset-password`), or positive admin console access (`/admin-site`).',
+            '- Automated `LIVE-03` verifies cross-user isolation on `risk_register_items` only; multi-table SQL RLS remains governed by `supabase/tests/rls_and_constraints.sql`.',
+            '',
+          ];
+
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          if (summaryPath) {
+            fs.appendFileSync(summaryPath, lines.join('\n') + '\n', 'utf8');
+          }
+          console.log(lines.join('\n'));
+          EOF

@@ -24,3 +24,5 @@ tests/e2e/.auth/
 *.db
 *.sqlite
 *.sqlite3
+/public/assets/aistudio/*.txt
+/bun.lock
