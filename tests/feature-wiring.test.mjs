@@ -119,12 +119,16 @@ test('CSV export neutralizes formula injection prefixes', () => {
   assert.match(src, /\^\[=\+\\-@\\t\\r\]/)
 })
 
-test('LandingPage preserves intro video and distinguishes stored request from email acceptance', () => {
+test('LandingPage preserves intro video, gates optional services on config, and distinguishes stored request from email acceptance', () => {
   const src = read('frontend/src/pages/LandingPage.tsx')
   assert.match(src, /\/videos\/intro-hero-landscape-v2\.mp4/)
+  assert.match(src, /Boolean\(api\.config\.nodeApiBaseUrl\)/)
+  assert.match(src, /if \(!hasOptionalService\)/)
   assert.match(src, /provider_accepted/)
   assert.match(src, /skipped_unconfigured/)
   assert.match(src, /requestType:\s*'newsletter'/)
+  assert.doesNotMatch(src, /VITE_API_URL/)
+  assert.doesNotMatch(src, /VITE_NODE_API_URL/)
 })
 
 test('Reference company templates explicitly separate example content from user analytics', () => {
@@ -136,8 +140,35 @@ test('Reference company templates explicitly separate example content from user 
     'frontend/src/pages/StrategyTab.tsx',
     'frontend/src/pages/RegulatoryTab.tsx',
     'frontend/src/pages/PartnershipsTab.tsx',
+    'frontend/src/pages/FinancialTab.tsx',
   ]) {
     const src = read(relPath)
     assert.match(src, /illustrative|example company/i, `${relPath} must clearly label reference content`)
   }
 })
+
+test('Product identity removes synthetic NexaCliniQ/NC-201 biotech claims and legacy PharmaNexus email branding', () => {
+  const novacura = read('frontend/src/components/strategy/novacuraData.ts')
+  const competitive = read('frontend/src/pages/CompetitiveTab.tsx')
+  const emailSvc = read('node-backend/src/emailService.js')
+  const html = read('frontend/index.html')
+  const login = read('frontend/src/pages/LoginPage.tsx')
+  const mockData = read('node-backend/src/mockData.js')
+
+  assert.doesNotMatch(novacura, /NC-201/)
+  assert.doesNotMatch(novacura, /name:\s*'NexaCliniQ'/)
+  assert.doesNotMatch(competitive, /isNexaCliniQ/)
+  assert.doesNotMatch(competitive, /NexaCliniQ is outlined in white/)
+  assert.doesNotMatch(mockData, /name:\s*'NexaCliniQ'/)
+
+  assert.doesNotMatch(emailSvc, /PharmaNexus/i)
+  assert.match(emailSvc, /CONTACT_BRAND_NAME\s*\|\|\s*'NexaCliniQ'/)
+
+  assert.match(html, /Pharmaceutical R&D Financial Planning/i)
+  assert.doesNotMatch(html, /clinical intelligence/i)
+
+  assert.match(login, /R&amp;D financial planning/i)
+  assert.doesNotMatch(login, /Redefining how discoveries become cures/i)
+  assert.doesNotMatch(login, /Clinical intelligence platform/i)
+})
+

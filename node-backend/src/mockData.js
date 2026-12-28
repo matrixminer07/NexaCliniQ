@@ -273,7 +273,6 @@ function getMarketData() {
       { name: 'BenevolentAI', maturity: 6.6, ai_level: 8.4, valuation_bn: 0.7, ta: 'CNS' },
       { name: 'Exscientia', maturity: 7.4, ai_level: 8.9, valuation_bn: 1.2, ta: 'Oncology' },
       { name: 'Relay Therapeutics', maturity: 8.0, ai_level: 7.8, valuation_bn: 1.8, ta: 'Oncology' },
-      { name: 'NexaCliniQ', maturity: 6.2, ai_level: 9.6, valuation_bn: 0.5, ta: 'Oncology' },
     ],
   }
 }

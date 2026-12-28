@@ -181,12 +181,17 @@ export function buildAppConfig(env: AppEnv): ApiConfig {
     issues.push('VITE_API_URL is invalid or points to localhost in production.')
   }
 
-  // Optional separate Node backend: disabled (null) in production when unset
-  // so frontend-only Vercel deployments do not require a Node backend for auth.
+  // Optional separate Node backend: disabled (null) unless explicitly configured
+  // via VITE_NODE_API_URL so frontend-only deployments and local runs do not
+  // request unconfigured feeds or render unconfigured intake forms.
   const rawNodeApi = cleanEnvValue(env.VITE_NODE_API_URL)
-  let nodeApiBaseUrl: string | null = isProd ? null : '/api'
+  let nodeApiBaseUrl: string | null = null
   if (rawNodeApi) {
-    if (!isValidHttpOrRelativeUrl(rawNodeApi) || (isProd && LOOPBACK_PATTERN.test(rawNodeApi))) {
+    if (
+      isPlaceholder(rawNodeApi) ||
+      !isValidHttpOrRelativeUrl(rawNodeApi) ||
+      (isProd && LOOPBACK_PATTERN.test(rawNodeApi))
+    ) {
       nodeApiBaseUrl = null
       issues.push('VITE_NODE_API_URL is invalid or points to localhost in production.')
     } else {

@@ -14,7 +14,8 @@ function buildContactEmailContent({ name, email, company, message, unsubscribeUr
   const safeMessage = escapeHtml(message)
   const safeUnsubscribeUrl = escapeHtml(unsubscribeUrl || '')
 
-  const brandName = escapeHtml(process.env.CONTACT_BRAND_NAME || 'PharmaNexus')
+  const rawBrandName = (process.env.CONTACT_BRAND_NAME || 'NexaCliniQ').trim() || 'NexaCliniQ'
+  const brandName = escapeHtml(rawBrandName)
   const primaryColor = '#0f4c81'
   const accentColor = '#1d7bd8'
   const pageBg = '#f4f8fc'
@@ -22,24 +23,24 @@ function buildContactEmailContent({ name, email, company, message, unsubscribeUr
 
   const shellStart = `<div style="margin:0;padding:24px;background:${pageBg};font-family:Verdana,Segoe UI,Arial,sans-serif;color:#10243a;">`
   const cardStart = `<div style="max-width:620px;margin:0 auto;background:${cardBg};border:1px solid #d8e5f2;border-radius:16px;overflow:hidden;">`
-  const hero = `<div style="padding:20px 24px;background:linear-gradient(120deg,${primaryColor},${accentColor});color:#ffffff;"><h1 style="margin:0;font-size:22px;line-height:1.25;">${brandName}</h1><p style="margin:6px 0 0 0;font-size:13px;opacity:0.92;">Biotech intelligence updates</p></div>`
+  const hero = `<div style="padding:20px 24px;background:linear-gradient(120deg,${primaryColor},${accentColor});color:#ffffff;"><h1 style="margin:0;font-size:22px;line-height:1.25;">${brandName}</h1><p style="margin:6px 0 0 0;font-size:13px;opacity:0.92;">R&amp;D financial planning updates</p></div>`
   const cardEnd = '</div>'
   const shellEnd = '</div>'
 
   return {
     user: {
-      subject: 'You are subscribed to PharmaNexus updates',
-      text: `Hi ${name},\n\nThanks for subscribing to PharmaNexus updates.\n\nWe will share strategic biotech intelligence and market inflection points with you soon.\n\nTo unsubscribe at any time, use this link:\n${unsubscribeUrl || 'Unsubscribe link unavailable'}\n\n- PharmaNexus Team`,
+      subject: `You are subscribed to ${rawBrandName} updates`,
+      text: `Hi ${name},\n\nThanks for subscribing to ${rawBrandName} updates.\n\nWe will share product updates on pharmaceutical R&D financial planning workflows when available.\n\nTo unsubscribe at any time, use this link:\n${unsubscribeUrl || 'Unsubscribe link unavailable'}\n\n- ${rawBrandName} Team`,
       html:
         `${shellStart}${cardStart}${hero}` +
-        `<div style="padding:24px;"><p style="margin:0 0 14px 0;font-size:15px;">Hi ${safeName},</p><p style="margin:0 0 14px 0;font-size:15px;line-height:1.6;">Thanks for subscribing to ${brandName} updates.</p><p style="margin:0 0 22px 0;font-size:15px;line-height:1.6;">We will share strategic biotech intelligence and market inflection points with you soon.</p><a href="${safeUnsubscribeUrl}" style="display:inline-block;padding:10px 16px;background:${primaryColor};color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;">Unsubscribe</a><p style="margin:16px 0 0 0;font-size:12px;color:#5a718a;">If the button does not work, copy this URL: ${safeUnsubscribeUrl}</p></div>${cardEnd}${shellEnd}`,
+        `<div style="padding:24px;"><p style="margin:0 0 14px 0;font-size:15px;">Hi ${safeName},</p><p style="margin:0 0 14px 0;font-size:15px;line-height:1.6;">Thanks for subscribing to ${brandName} updates.</p><p style="margin:0 0 22px 0;font-size:15px;line-height:1.6;">We will share product updates on pharmaceutical R&amp;D financial planning workflows when available.</p><a href="${safeUnsubscribeUrl}" style="display:inline-block;padding:10px 16px;background:${primaryColor};color:#ffffff;text-decoration:none;border-radius:8px;font-size:14px;">Unsubscribe</a><p style="margin:16px 0 0 0;font-size:12px;color:#5a718a;">If the button does not work, copy this URL: ${safeUnsubscribeUrl}</p></div>${cardEnd}${shellEnd}`,
     },
     team: {
-      subject: 'New newsletter subscription',
-      text: `New subscription received.\n\nName: ${name}\nEmail: ${email}\nCompany: ${company}\nMessage: ${message}`,
+      subject: `New ${rawBrandName} updates subscription`,
+      text: `New subscription received for ${rawBrandName}.\n\nName: ${name}\nEmail: ${email}\nCompany: ${company}\nMessage: ${message}`,
       html:
         `${shellStart}${cardStart}${hero}` +
-        `<div style="padding:24px;"><h3 style="margin:0 0 14px 0;font-size:18px;">New newsletter subscription</h3><p style="margin:0 0 8px 0;"><strong>Name:</strong> ${safeName}</p><p style="margin:0 0 8px 0;"><strong>Email:</strong> ${safeEmail}</p><p style="margin:0 0 8px 0;"><strong>Company:</strong> ${safeCompany}</p><p style="margin:0;"><strong>Message:</strong> ${safeMessage}</p></div>${cardEnd}${shellEnd}`,
+        `<div style="padding:24px;"><h3 style="margin:0 0 14px 0;font-size:18px;">New updates subscription</h3><p style="margin:0 0 8px 0;"><strong>Name:</strong> ${safeName}</p><p style="margin:0 0 8px 0;"><strong>Email:</strong> ${safeEmail}</p><p style="margin:0 0 8px 0;"><strong>Company:</strong> ${safeCompany}</p><p style="margin:0;"><strong>Message:</strong> ${safeMessage}</p></div>${cardEnd}${shellEnd}`,
     },
   }
 }
@@ -147,4 +148,4 @@ function createContactEmailService() {
   }
 }
 
-module.exports = { createContactEmailService }
+module.exports = { buildContactEmailContent, createContactEmailService }

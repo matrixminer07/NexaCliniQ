@@ -1,0 +1,62 @@
+NexaCliniQ | Phase 2C | Verify production authentication
+
+Work inside the existing Google AI Studio project. Implement the test corrections and run the allowed checks now. Preserve the unsynced Phase 2B files. Do not pull over this workspace, commit, push, deploy, run database migrations or change application code.
+
+The production target is https://nexa-clini-q.vercel.app. The last confirmed deployment was 17eb527. Report a newer commit only if you can verify it. Treat the AI Studio workspace and deployed application as separate versions.
+
+1. Protect the current work
+
+Inspect package.json, playwright.config.ts, tests/e2e/live/live-regression.spec.ts, tests/e2e/fixtures/liveTestHelpers.ts, tests/e2e/isolated/auth-and-access.spec.ts and docs/production-testing.md. Confirm that LIVE-01 through LIVE-04 exist. If the workspace has only the older three-test suite, preserve it and identify the missing Phase 2B files. Do not run the older suite against production.
+
+2. Correct LIVE-01 and its documentation
+
+Compare frontend/src/App.tsx, ProtectedRoute.tsx, RoleRoute.tsx, safeRedirect.ts, ProfilePage.tsx and vercel.json with the test. The seven protected paths in the confirmed deployment are
+
+/app
+/dashboard
+/profile
+/admin
+/admin-site
+/admin/analytics
+/admin/controls
+
+Remove /app/dashboard and /financial from the protected path list if present. Those URLs returned 404 on the confirmed deployment. Financial Planning opens inside /app. Do not add new routes, loosen access checks or change Vercel rewrites to accommodate a test.
+
+Use Playwright assertions that wait for the final UI. For each signed-out route, require the login page, a visible sign-in form, no workspace or admin content, and the correct decoded next parameter. Never count an HTTP 200, a loading screen, the landing page or a 404 as a pass.
+
+3. Verify one dedicated researcher account
+
+Use only E2E_TEST_EMAIL and E2E_TEST_PASSWORD supplied privately to the server-side test runner. Use no service-role key, administrator credentials, personal accounts or browser-exposed variables. Do not print values or dump the environment. Disable traces, screenshots, videos, saved authentication state and unredacted failure attachments for live runs. Confirm the browser stays on the exact approved origin before entering credentials.
+
+Use a clean browser context and the real login form. No intercepted backend responses, test bypasses, fabricated identities or local fallback. Verify each item individually.
+
+- Successful email/password login reaches /app and shows the workspace.
+- Refresh the page. Confirm the session restores after loading completes.
+- Open a second tab in the same context. Confirm /app and /profile restore the same account and the profile reports researcher. Record this as same-session restoration.
+- A separate fresh context must still require login.
+- /dashboard resolves to /app. Every one of the four admin paths shows Restricted area with researcher role, with no admin content. Verify Return to workspace.
+- Log out through the UI. Refresh, press Back and revisit /app and /profile. No protected information should reappear.
+
+Login and logout affect the test session. Do not create, change, archive or delete business records. Do not send confirmation or recovery email. Leave LIVE-02, LIVE-03 and LIVE-04 disabled.
+
+4. Execute and collect evidence
+
+Run the local auth regression checks without real credentials in the isolated server. Confirm the test scripts in package.json first. Use the installed project dependencies. Do not upgrade packages.
+
+npm run test:auth
+npm run test:e2e -- --grep "TEST 04|TEST 05"
+E2E_ALLOW_LIVE_WRITES=false npm run test:e2e:live -- --list
+
+The list should contain four live tests. Append --grep "LIVE-01" to the discovery command and confirm exactly one match before running it. If the dedicated account is configured, run this single command with those secrets inherited privately from the runner.
+
+E2E_BASE_URL=https://nexa-clini-q.vercel.app E2E_ALLOW_LIVE_WRITES=false npm run test:e2e:live -- --grep "LIVE-01" --workers=1 --retries=0 --reporter=line
+
+If the dedicated credentials are missing, complete the public signed-out checks with an isolated, uncredentialed browser where possible. Mark the authenticated part BLOCKED and list only the missing variable names. Do not ask for passwords in chat.
+
+If a locator or wait is wrong, fix only the test and rerun the affected check. If the deployed product behaves incorrectly, record the expected and actual behavior, stop the affected flow and propose a minimal correction. Avoid repeated login attempts. Do not silently switch to localhost.
+
+5. Finish Phase 2C
+
+Return changed files, test target, sanitized command summaries, exit codes, actual passed/failed/skipped counts, and a row for each route and session check. Separate deployment observations from isolated results. A skipped test, --list output or zero tests executed cannot count as a pass.
+
+State whether LIVE-01 executed and passed. List any manual confirmation, password reset and positive administrator checks still outstanding. Do not run Phase 2D or Phase 3.

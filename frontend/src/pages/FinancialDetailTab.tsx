@@ -94,7 +94,7 @@ export const FinancialDetailTab: React.FC = () => {
       ) : (
         <>
           <Card
-            title={<h2>Financial Detail Analysis</h2>}
+            title={<h2>Financial Detail Analysis (Reference)</h2>}
             extra={
               <button type="button" className="btn-ghost" onClick={() => void load()} disabled={state.status === 'loading'}>
                 Refresh

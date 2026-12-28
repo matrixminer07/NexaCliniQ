@@ -199,7 +199,6 @@ export function CompetitiveTab() {
                     const cx = props.cx ?? 0
                     const cy = props.cy ?? 0
                     const cap = props.payload?.marketCap ?? 0
-                    const isNexaCliniQ = props.payload?.name.toLowerCase() === 'nexacliniq'
                     const radius = Math.max(8, (cap / maxMarketCap) * 26)
                     return (
                       <g>
@@ -208,11 +207,10 @@ export function CompetitiveTab() {
                           cy={cy}
                           r={radius}
                           fill={props.fill}
-                          opacity={isNexaCliniQ ? 0.95 : 0.7}
-                          stroke={isNexaCliniQ ? '#ffffff' : 'rgba(255,255,255,0.35)'}
-                          strokeWidth={isNexaCliniQ ? 3 : 1.2}
+                          opacity={0.78}
+                          stroke="rgba(255,255,255,0.4)"
+                          strokeWidth={1.2}
                         />
-                        {isNexaCliniQ ? <text x={cx} y={cy + 3} textAnchor="middle" fontSize="9" fill="#0b1220">NC</text> : null}
                       </g>
                     )
                   }}
@@ -223,15 +221,15 @@ export function CompetitiveTab() {
         </Card>
       ) : null}
 
-      <Card title="Legend and Reading Guide">
+      <Card title="Legend and Reading Guide (Reference)">
         <div className="grid sm:grid-cols-2 gap-3 text-sm">
           <div className="p-3 rounded-xl bg-surface-1 border border-white/10">
-            <div className="text-ink-secondary mb-1">Bubbles</div>
-            <div>Size reflects company market cap/revenue proxy from backend records.</div>
+            <div className="text-ink-secondary mb-1">Bubble size</div>
+            <div>Reflects illustrative reference scale from the optional example dataset, not live market feeds.</div>
           </div>
           <div className="p-3 rounded-xl bg-surface-1 border border-white/10">
-            <div className="text-ink-secondary mb-1">Highlight</div>
-            <div>NexaCliniQ is outlined in white for quick strategic comparison.</div>
+            <div className="text-ink-secondary mb-1">Color grouping</div>
+            <div>Colors group illustrative reference companies by therapeutic focus area.</div>
           </div>
         </div>
       </Card>

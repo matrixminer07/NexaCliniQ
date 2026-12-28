@@ -27,8 +27,8 @@ const FinancialPlanningTab = lazy(() => import('@/pages/FinancialPlanningTab').t
 const tabTitles: Record<TabKey, string> = {
   predict: 'Predict',
   compare: 'Compare',
-  strategy: 'Strategy',
-  'market-sizing': 'Market Sizing',
+  strategy: 'Strategy (Reference)',
+  'market-sizing': 'Market Sizing (Reference)',
   'risk-register': 'Risk Register',
   'financial-detail': 'Financial Detail (Reference)',
   'executive-summary': 'Workspace Summary',

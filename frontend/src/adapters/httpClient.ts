@@ -16,6 +16,7 @@ export interface HttpClientOptions {
   fetchImpl?: typeof fetch
   credentials?: RequestCredentials
   serviceLabel?: string
+  missingConfigKeys?: string[]
 }
 
 export interface RequestOptions<T> {
@@ -104,7 +105,7 @@ export function createHttpClient(options: HttpClientOptions) {
     externalSignal?: AbortSignal
   ): Promise<{ status: number; data: unknown; requestId: string }> {
     if (!options.baseUrl) {
-      throw createMissingConfigError(['VITE_API_URL'], serviceLabel)
+      throw createMissingConfigError(options.missingConfigKeys ?? ['VITE_API_URL'], serviceLabel)
     }
 
     const requestId = createRequestId()

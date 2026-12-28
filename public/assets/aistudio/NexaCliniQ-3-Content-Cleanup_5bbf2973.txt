@@ -1,0 +1,85 @@
+NexaCliniQ | Phase 3 | Replace artificial content with an honest product experience
+
+Work in the existing NexaCliniQ Google AI Studio project. Implement the edits, inspect the UI, run the local tests and report what changed. Preserve the Phase 1 and 2 work, including unsynced tests. Do not reset, pull, push, publish or deploy.
+
+NexaCliniQ is a personal portfolio project for pharmaceutical R&D financial planning. Help a visitor understand a single useful workflow in under a minute. They should be able to enter project cash flows, compare revisions, record a risk, plan milestones and export the assumptions behind a result.
+
+1. Check the actual implementation
+
+Read frontend/src/pages/LandingPage.tsx, frontend/index.html, the login and dashboard pages, relevant reference tabs, frontend/src/components/strategy/novacuraData.ts, frontend/src/services/api.ts, frontend/src/adapters/config.ts, node-backend/src/emailService.js and the existing landing, wiring and Playwright tests.
+
+Search rendered pages, navigation, defaults, metadata, social previews, sample datasets and email copy for invented facts, people, claims, metrics, old branding and broken links. Distinguish public product claims from reference examples, test fixtures and genuine user records. Edit only the relevant user-facing sources. Inventory each finding briefly and proceed with the fixes in this session.
+
+2. Preserve the cinematic introduction
+
+Keep / and /intro, the original frontend/public/videos/intro-hero-landscape-v2.mp4 bytes, full-screen crop, navy overlay, particles, entrance timing, scrolling cue, logo, responsive type, muted looping inline playback and reduced-motion behavior. Record the video checksum before and after. Do not replace the video, add a loader, introduce sound or change the animation to accommodate new copy.
+
+Use this hero copy, with line breaks adjusted to fit the existing composition.
+
+Eyebrow — NexaCliniQ
+Headline — Plan your next R&D investment
+Supporting line — Compare cash-flow scenarios, track project risks and keep a record of every revision.
+Primary action — Open workspace
+Secondary action — See how it works
+
+Use the existing login flow for Open workspace, returning authenticated users to /app. Link See how it works to a real section below the hero. Keep a clear Login action for signed-out visitors.
+
+3. Remove unsupported content at its source
+
+- Remove the invented staff count, funding, strategic-option counters, five-year roadmap claim, static 85% rings, fake performance charts and generic ticker content. Replace the scroll cue's old #stats destination and accessible label.
+- Remove all placeholder testimonials, role-based quotes, $199/$299/$399 tiers, Choose Plan buttons, unsupported SLAs, promises of results and invented customer or partnership claims. Remove references to #pricing from navigation, cards and other in-page links.
+- Remove the placeholder team cards for Ayan Roy and Fagun Manna, including their public bios, avatars and profile links. Keep only a concise creator credit for Spandan Roy with the owner-supplied portfolio link https://spandanroy.dev if verified and appropriate. No fictional team, stock staff portraits, client logos or invented qualifications. Preserve historical authorship, licenses and database records.
+- Remove dead LinkedIn/X links and all href="#" placeholders. Use only genuine, relevant destinations. Every visible action must work.
+- Remove claims of operational drug discovery, molecular prediction, clinical outcomes, autonomous recommendations and validated AI. Do not invent new statistics to fill the space.
+
+4. Make the page explain the product
+
+Use the existing visual system. Keep the page compact, with a clear hierarchy and generous spacing. Avoid a wall of identical cards. Reuse working components and remove obsolete imports, state, fetches and animations related solely to deleted sections.
+
+Recommended sequence after the hero
+
+- How it works. Explain creating a project, entering assumptions, saving a revision and comparing or exporting results. Use plain language and actual UI labels.
+- Worked example. Show one small two-row comparison labeled “Illustrative example · USD”. Start with a $100 initial outlay and a 10% annual discount rate. A $110 inflow at the end of year one gives $0.00 NPV. Changing only the inflow to $121 gives $10.00 NPV. Explain why the result changed in one sentence. Keep this separate from account data. No fake live chart or simulated server response.
+- Workspace tools. Describe only the implemented Financial Planning, Saved Scenarios, Risk Register, Roadmap, Compare and History & Reports features. Distinguish financial revision comparison from the separate user-entered compound comparison tool.
+- Short FAQ. Explain the calculation inputs, revision history, private CSV/JSON reports, illustrative reference tabs and limits of the product. State that it supports planning and provides no clinical, investment or regulatory advice.
+- Final workspace action and compact creator footer. Keep only useful in-page links, login and genuine creator or repository links.
+
+5. Fix the visible configuration error
+
+The production page previously displayed a duplicated missing VITE_API_URL message under Live Strategy Options. Inspect the actual strategy and analysis clients. The known build uses nodeClient and VITE_NODE_API_URL for these optional feeds.
+
+Do not point an API variable at an unrelated URL. Do not invent data or add a paid provider. When the optional service is unavailable, omit its public promotional section and unneeded fetches. For configured services, handle failures with concise, nontechnical copy only where useful. Never show raw error messages, variable names or duplicate errors to visitors.
+
+Gate newsletter submission on a real configured intake service. When unavailable, omit the form and its navigation links. When available, preserve validation, unsubscribe behavior and the distinction between stored requests, provider acceptance and actual delivery. Do not implement the separate email integration in this phase.
+
+6. Clean up the remaining product identity
+
+- Remove the fictional NexaCliniQ / NC-201 entry and fabricated market capitalization from novacuraData.ts. Check any labels, selection defaults, annotations and chart logic that depended on it.
+- Review all eight reference tabs. Preserve legitimate examples only with conspicuous illustrative labels, separated from user summaries, analysis and private reports. Disable or remove unsupported public claims. Avoid deleting genuine functionality or historical data.
+- Change the legacy PharmaNexus email fallback and hardcoded subject, HTML and plain-text copy to NexaCliniQ. Preserve configured brand overrides, HTML escaping and unsubscribe links. Do not send email.
+- Align the page title, meta description, Open Graph, social previews and relevant login copy with the actual planning product. Do not rename internal identifiers indiscriminately.
+
+7. Verify behavior
+
+Check the current local test scripts. Use the isolated Playwright harness and local test data only. Do not use production accounts, live test secrets, external email or production writes.
+
+Update obsolete text and CTA assertions in tests/e2e/isolated/mobile-and-landing.spec.ts to verify the new wording and destinations. Preserve the original video and motion assertions in tests/landing-intro.test.mjs and all valid existing checks in tests/feature-wiring.test.mjs. Test both configured and unconfigured optional services. Verify no public configuration strings, invented claims, obsolete profiles, placeholder quotes, pricing or empty links remain. Verify all hash links have real targets.
+
+Check / and /intro at 375×812, 390×844, 768×1024 and 1440×900. Inspect normal and reduced-motion states. Check video loading, unobstructed hero actions, wrap and overflow, keyboard navigation, focus visibility, contrast, login, responsive navigation and the footer. Fix issues caused by these changes. If visual inspection is unavailable, report that limitation.
+
+Run and record actual command results.
+
+npm run typecheck
+npm run lint
+npm run build
+npm test
+npm test --workspace=node-backend
+npm run test:e2e
+
+The previously reported baseline was 46 root, 19 Node backend and 23 isolated browser passes with 3 intentional mobile skips. Explain changes in counts. Never weaken a behavioral assertion to recover a green result. Do not count repeated suites twice.
+
+8. Finish with evidence
+
+Update docs/feature-matrix.md and affected testing instructions to describe actual changes. Keep outstanding production checks visible. Return a concise before/after inventory, changed paths, navigation destinations, optional-service behavior, remaining examples and rationale, video checksum comparison, viewport results, test counts and unresolved blockers. Include local before/after screenshots if available and free of private data.
+
+Leave Supabase schemas, migrations, RLS, authentication, financial formulas, stored data, CI, Vercel configuration and Python ML untouched. No new packages unless essential. Do not start the broader Phase 6 redesign, Phase 4 integrations or Phase 5 ML work. Stop after local Phase 3 verification.

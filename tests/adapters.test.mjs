@@ -327,3 +327,35 @@ test('frontend config explicitly rejects sb_secret_* and service_role JWT keys',
   assert.ok(serviceRoleConfig.issues.some((issue) => issue.includes('service_role')))
 })
 
+test('optional Node API stays disabled unless VITE_NODE_API_URL is explicitly configured and reports its own missing key', async () => {
+  const devUnset = adapters.buildAppConfig({ PROD: false })
+  assert.equal(devUnset.nodeApiBaseUrl, null)
+
+  const prodUnset = adapters.buildAppConfig({ PROD: true })
+  assert.equal(prodUnset.nodeApiBaseUrl, null)
+
+  const prodLoopback = adapters.buildAppConfig({
+    PROD: true,
+    VITE_NODE_API_URL: 'http://localhost:4000/api',
+  })
+  assert.equal(prodLoopback.nodeApiBaseUrl, null)
+  assert.ok(prodLoopback.issues.some((issue) => issue.includes('VITE_NODE_API_URL')))
+
+  const prodConfigured = adapters.buildAppConfig({
+    PROD: true,
+    VITE_NODE_API_URL: 'https://node.nexacliniq.test/api/',
+  })
+  assert.equal(prodConfigured.nodeApiBaseUrl, 'https://node.nexacliniq.test/api')
+
+  const unconfiguredNodeClient = adapters.createHttpClient({
+    baseUrl: prodUnset.nodeApiBaseUrl,
+    serviceLabel: 'NexaCliniQ Platform API',
+    missingConfigKeys: ['VITE_NODE_API_URL'],
+  })
+  await assert.rejects(
+    () => unconfiguredNodeClient.get('/strategies'),
+    (err) => err.kind === 'missing_config' && err.missingKeys.includes('VITE_NODE_API_URL')
+  )
+})
+
+

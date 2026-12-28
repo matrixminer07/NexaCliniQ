@@ -242,31 +242,31 @@ export function LoginPage() {
 
           <div className="flex flex-1 flex-col justify-center">
             <p className="mb-6 text-xs font-semibold uppercase tracking-widest text-blue-400">
-              Clinical intelligence platform
+              R&amp;D financial planning workspace
             </p>
             <h1 className="mb-6 max-w-sm text-4xl font-medium leading-normal text-white">
-              Redefining how discoveries become cures
+              Plan your next R&amp;D investment
             </h1>
             <p className="mb-8 max-w-sm text-sm leading-relaxed text-gray-200">
-              From compound screening to portfolio decisions — NexaCliniQ brings transparent modeling and governance to every stage of drug development.
+              Model project cash flows, save immutable scenario revisions, track program risks, and export verifiable planning reports.
             </p>
             <div className="space-y-4">
               <div className="flex items-start gap-3">
                 <div className="mt-2 h-1 w-1 flex-shrink-0 rounded-full bg-blue-400" />
-                <span className="text-sm text-gray-200">Success probability scoring with explicit availability states</span>
+                <span className="text-sm text-gray-200">Database-backed NPV calculations with immutable revision history</span>
               </div>
               <div className="flex items-start gap-3">
                 <div className="mt-2 h-1 w-1 flex-shrink-0 rounded-full bg-blue-400" />
-                <span className="text-sm text-gray-200">Role-protected administration backed by row-level security</span>
+                <span className="text-sm text-gray-200">Private risk register, milestone roadmap, and saved comparisons</span>
               </div>
               <div className="flex items-start gap-3">
                 <div className="mt-2 h-1 w-1 flex-shrink-0 rounded-full bg-blue-400" />
-                <span className="text-sm text-gray-200">Audit-ready logs and immutable scenario revisions</span>
+                <span className="text-sm text-gray-200">Account-scoped CSV and JSON report exports with SHA-256 verification</span>
               </div>
             </div>
           </div>
 
-          <p className="text-xs text-gray-400">© 2026 NexaCliniQ. Research use only.</p>
+          <p className="text-xs text-gray-400">© 2026 NexaCliniQ. Planning workspace only — not clinical or investment advice.</p>
         </div>
 
         <div className="flex w-full items-center justify-center bg-gradient-to-br from-[rgba(15,23,42,0.88)] to-[rgba(30,41,59,0.88)] p-6 backdrop-blur-sm md:w-[45%]">

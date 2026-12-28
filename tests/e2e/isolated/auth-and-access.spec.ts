@@ -5,6 +5,12 @@ import {
   IsolatedSupabaseHarness,
 } from '../fixtures/isolatedSupabaseHarness'
 import { openSidebarTab, signInViaLoginPage } from '../fixtures/testHelpers'
+import {
+  ADMIN_ROUTES,
+  PROTECTED_ROUTES,
+  assertSignedOutProtectedRouteRedirect,
+  assertWorkspaceLoaded,
+} from '../fixtures/liveTestHelpers'
 
 test.describe('MODE A (Isolated) — Authentication, Sessions, Protected Routes & Access Control', () => {
   test('TEST 01 — Email authentication: renders login, handles invalid credentials, shows loading state, and navigates to dashboard', async ({
@@ -141,22 +147,8 @@ test.describe('MODE A (Isolated) — Authentication, Sessions, Protected Routes 
     const harness = new IsolatedSupabaseHarness()
     await harness.attachToPage(page)
 
-    const protectedPaths = [
-      '/app',
-      '/profile',
-      '/dashboard',
-      '/admin-site',
-      '/admin',
-      '/admin/analytics',
-      '/admin/controls',
-    ]
-
-    for (const targetPath of protectedPaths) {
-      await page.goto(targetPath)
-      await page.waitForURL(/\/login/)
-      await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
-      await expect(page.getByText('NexaCliniQ Workspace', { exact: true })).toHaveCount(0)
-      await expect(page.locator('aside')).toHaveCount(0)
+    for (const targetPath of PROTECTED_ROUTES) {
+      await assertSignedOutProtectedRouteRedirect(page, targetPath)
     }
   })
 
@@ -168,21 +160,26 @@ test.describe('MODE A (Isolated) — Authentication, Sessions, Protected Routes 
 
     await signInViaLoginPage(page, ISOLATED_RESEARCHER)
 
+    // /dashboard resolves cleanly to /app for authenticated researchers
+    await page.goto('/dashboard')
+    await assertWorkspaceLoaded(page)
+    expect(new URL(page.url()).pathname).toBe('/app')
+
     // Admin Console button must never be shown to researcher accounts
     await expect(page.getByRole('button', { name: 'Admin Console' })).toHaveCount(0)
 
     // Direct navigation to admin routes renders fail-closed Restricted area denial with no admin data
-    for (const adminPath of ['/admin-site', '/admin', '/admin/analytics', '/admin/controls']) {
+    for (const adminPath of ADMIN_ROUTES) {
       await page.goto(adminPath)
-      await expect(page.getByRole('heading', { name: 'Restricted area' })).toBeVisible()
-      await expect(page.getByText('Current role: researcher')).toBeVisible()
+      await expect(page.getByText('Checking workspace permissions...', { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: 'Restricted area', exact: true })).toBeVisible()
+      await expect(page.getByText('Current role: researcher', { exact: true })).toBeVisible()
       await expect(page.getByText(/Audit Events/i)).toHaveCount(0)
-      await expect(page.getByRole('link', { name: 'Return to workspace' })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Return to workspace', exact: true })).toBeVisible()
     }
 
     // Returning to workspace works cleanly
-    await page.getByRole('link', { name: 'Return to workspace' }).click()
-    await page.waitForURL(/\/app(?:$|[?#])/)
-    await expect(page.getByText('NexaCliniQ Workspace')).toBeVisible()
+    await page.getByRole('link', { name: 'Return to workspace', exact: true }).click()
+    await assertWorkspaceLoaded(page)
   })
 })

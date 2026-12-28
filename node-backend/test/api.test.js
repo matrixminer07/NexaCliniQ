@@ -422,3 +422,53 @@ test('POST /api/auth/email-login validates password and returns token', async ()
     server.close()
   }
 })
+
+test('emailService defaults to NexaCliniQ branding, honors CONTACT_BRAND_NAME override, escapes HTML, and preserves unsubscribe links', () => {
+  const { buildContactEmailContent } = require('../src/emailService')
+  const prevBrand = process.env.CONTACT_BRAND_NAME
+
+  try {
+    delete process.env.CONTACT_BRAND_NAME
+    const defaultContent = buildContactEmailContent({
+      name: 'Taylor <Researcher>',
+      email: 'taylor@example.com',
+      company: 'Acme & Bio',
+      message: 'Please add me to updates.',
+      unsubscribeUrl: 'https://api.example.com/api/unsubscribe?token=abc&mode=1',
+    })
+
+    assert.equal(defaultContent.user.subject, 'You are subscribed to NexaCliniQ updates')
+    assert.match(defaultContent.user.text, /NexaCliniQ updates/)
+    assert.match(defaultContent.user.text, /- NexaCliniQ Team/)
+    assert.doesNotMatch(defaultContent.user.subject, /PharmaNexus/i)
+    assert.doesNotMatch(defaultContent.user.text, /PharmaNexus/i)
+    assert.doesNotMatch(defaultContent.user.html, /PharmaNexus/i)
+    assert.match(defaultContent.user.html, /Taylor &lt;Researcher&gt;/)
+    assert.match(
+      defaultContent.user.html,
+      /href="https:\/\/api\.example\.com\/api\/unsubscribe\?token=abc&amp;mode=1"/
+    )
+    assert.match(defaultContent.team.html, /Acme &amp; Bio/)
+
+    process.env.CONTACT_BRAND_NAME = 'Custom <R&D> Brand'
+    const customContent = buildContactEmailContent({
+      name: 'Taylor',
+      email: 'taylor@example.com',
+      company: 'BioLab',
+      message: 'Hello',
+      unsubscribeUrl: 'https://api.example.com/api/unsubscribe?token=xyz',
+    })
+
+    assert.equal(customContent.user.subject, 'You are subscribed to Custom <R&D> Brand updates')
+    assert.match(customContent.user.text, /- Custom <R&D> Brand Team/)
+    assert.match(customContent.user.html, /Custom &lt;R&amp;D&gt; Brand/)
+    assert.doesNotMatch(customContent.user.html, /Custom <R&D> Brand/)
+  } finally {
+    if (prevBrand === undefined) {
+      delete process.env.CONTACT_BRAND_NAME
+    } else {
+      process.env.CONTACT_BRAND_NAME = prevBrand
+    }
+  }
+})
+

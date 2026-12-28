@@ -174,6 +174,7 @@ const nodeClient = createHttpClient({
   onRefreshToken: refreshSupabaseAccessToken,
   onUnauthorized: handleUnauthorized,
   serviceLabel: 'NexaCliniQ Platform API',
+  missingConfigKeys: ['VITE_NODE_API_URL'],
 })
 
 function rethrowAdapterError(error: unknown): never {

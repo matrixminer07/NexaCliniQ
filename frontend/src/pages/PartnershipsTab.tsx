@@ -19,12 +19,12 @@ export function PartnershipsTab() {
   return (
     <section className="space-y-4">
       <Card>
-        <Typography.Title level={4} style={{ marginBottom: 8 }}>Partnerships Map</Typography.Title>
+        <Typography.Title level={4} style={{ marginBottom: 8 }}>Partnerships Map (Reference)</Typography.Title>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
-          Illustrative partner categories for AI infrastructure, translational execution, and commercialization planning.
+          Illustrative partner categories for infrastructure, clinical execution, and commercialization planning.
         </Typography.Paragraph>
         <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-          Illustrative planning template — relevance scores are static reference assumptions, not live CRM or model metrics.
+          Illustrative planning template — company names and relevance scores are static reference examples, not live CRM records, active partnerships, or endorsements.
         </div>
       </Card>
 

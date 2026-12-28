@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import { expect, type Download, type Page } from '@playwright/test'
 import { ISOLATED_RESEARCHER, type IsolatedAccount } from './isolatedSupabaseHarness'
@@ -34,22 +35,30 @@ export async function openSidebarTab(page: Page, label: string): Promise<void> {
 }
 
 /**
- * Reads the downloaded file contents produced by a real Playwright Download event.
+ * Reads the downloaded file contents produced by a real Playwright Download event,
+ * computes its full SHA-256 hex digest, and removes the temporary local download file.
  */
 export async function readDownloadPayload(download: Download): Promise<{
   suggestedFilename: string
   content: string
   byteLength: number
+  sha256Hex: string
 }> {
-  const filePath = await download.path()
-  if (!filePath) {
-    throw new Error('Playwright download.path() returned null — download failed or was cancelled.')
-  }
-  const buf = await fs.readFile(filePath)
-  return {
-    suggestedFilename: download.suggestedFilename(),
-    content: buf.toString('utf8'),
-    byteLength: buf.byteLength,
+  try {
+    const filePath = await download.path()
+    if (!filePath) {
+      throw new Error('Playwright download.path() returned null — download failed or was cancelled.')
+    }
+    const buf = await fs.readFile(filePath)
+    const sha256Hex = crypto.createHash('sha256').update(buf).digest('hex')
+    return {
+      suggestedFilename: download.suggestedFilename(),
+      content: buf.toString('utf8'),
+      byteLength: buf.byteLength,
+      sha256Hex,
+    }
+  } finally {
+    await download.delete().catch(() => {})
   }
 }
 

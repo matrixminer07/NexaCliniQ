@@ -11,12 +11,12 @@ export function RegulatoryTab() {
   return (
     <section className="space-y-4">
       <Card>
-        <Typography.Title level={4} style={{ marginBottom: 8 }}>Regulatory Timeline</Typography.Title>
+        <Typography.Title level={4} style={{ marginBottom: 8 }}>Regulatory Timeline (Reference)</Typography.Title>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
-          Horizontal stage pipelines compare illustrative regulatory pathways and gates for each strategy option.
+          Horizontal stage pipelines compare illustrative regulatory pathways and gates for each example strategy track.
         </Typography.Paragraph>
         <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-          Illustrative planning template — not live regulatory tracker records.
+          Illustrative planning template — static example gates, not live regulatory tracker records or regulatory advice.
         </div>
       </Card>
 

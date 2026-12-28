@@ -127,7 +127,7 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
     })
   }
 
-  test('TEST 16: Cinematic landing page loads intro-hero-landscape-v2.mp4, stays interactive on desktop & mobile, navigates to #services and /login, and respects reduced-motion', async ({
+  test('TEST 16: Cinematic landing page preserves intro-hero-landscape-v2.mp4, honest hero copy, working hash targets, unconfigured optional-service omission, responsive viewports, and reduced-motion on / and /intro', async ({
     page,
     context,
     request,
@@ -135,12 +135,37 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
     const harness = new IsolatedSupabaseHarness()
     await harness.attachToContext(context)
 
-    // 1. Desktop landing page verification
+    const optionalServiceRequests: string[] = []
+    await context.route(/\/api\/(strategies|analysis|contact)/, async (route) => {
+      optionalServiceRequests.push(route.request().url())
+      await route.abort()
+    })
+
+    const forbiddenStrings = [
+      'VITE_API_URL',
+      'VITE_NODE_API_URL',
+      '430+',
+      '$500M',
+      '$199',
+      '$299',
+      '$399',
+      'Choose Plan',
+      'Ayan Roy',
+      'Fagun Manna',
+      'COO, MidCap Biotech',
+      'PharmaNexus',
+      'AI is Redefining',
+      'Drug Discovery',
+    ]
+
+    // 1. Desktop landing page verification (/)
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/')
 
-    await expect(page.getByRole('heading', { name: /AI is Redefining/i })).toBeVisible()
-    await expect(page.getByText('Drug Discovery').first()).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: /Plan your next\s+R&D investment/i })).toBeVisible()
+    await expect(
+      page.getByText('Compare cash-flow scenarios, track project risks and keep a record of every revision.')
+    ).toBeVisible()
     await assertNoPageHorizontalOverflow(page)
 
     // Verify cinematic video element references intro-hero-landscape-v2.mp4
@@ -149,39 +174,120 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
     const videoSource = page.locator('video source[src="/videos/intro-hero-landscape-v2.mp4"]')
     await expect(videoSource).toHaveCount(1)
 
-    // Verify static video asset is actually served by the frontend dev server
+    // Verify static video asset is served by the frontend dev server
     const videoResponse = await request.get('/videos/intro-hero-landscape-v2.mp4')
     expect([200, 206]).toContain(videoResponse.status())
 
-    // Verify no unintended blocking overlay prevents interacting with primary hero CTAs
-    const exploreLink = page.getByRole('link', { name: /Explore Strategy/i })
-    await expect(exploreLink).toBeVisible()
-    await expect(exploreLink).toHaveAttribute('href', '#services')
-    await exploreLink.click()
-    await expect(page.locator('#services')).toBeVisible()
+    // Verify zero forbidden strings, zero href="#", and every hash link resolves to an existing target
+    const bodyText = await page.locator('body').innerText()
+    for (const forbidden of forbiddenStrings) {
+      expect(bodyText).not.toContain(forbidden)
+    }
 
-    // Verify Login navigation works without obstruction
-    const loginLink = page.getByRole('link', { name: 'Login', exact: true })
-    await expect(loginLink).toBeVisible()
-    await loginLink.click()
+    const linkAudit = await page.evaluate(() => {
+      const anchors = Array.from(document.querySelectorAll('a[href]'))
+      const deadHashes: string[] = []
+      const missingTargets: string[] = []
+      for (const anchor of anchors) {
+        const href = anchor.getAttribute('href') || ''
+        if (href === '#') {
+          deadHashes.push(anchor.textContent?.trim() || 'empty')
+        } else if (href.startsWith('#')) {
+          const targetId = href.slice(1)
+          if (!document.getElementById(targetId)) {
+            missingTargets.push(href)
+          }
+        }
+      }
+      return { deadHashes, missingTargets }
+    })
+    expect(linkAudit.deadHashes).toEqual([])
+    expect(linkAudit.missingTargets).toEqual([])
+
+    // Verify worked USD example and creator credit
+    await expect(page.getByText('Illustrative example · USD').first()).toBeVisible()
+    await expect(page.locator('#example tbody tr')).toHaveCount(2)
+    await expect(page.locator('#example')).toContainText('$100.00')
+    await expect(page.locator('#example')).toContainText('$110.00')
+    await expect(page.locator('#example')).toContainText('$0.00')
+    await expect(page.locator('#example')).toContainText('$121.00')
+    await expect(page.locator('#example')).toContainText('$10.00')
+    await expect(page.getByRole('link', { name: 'Spandan Roy' })).toHaveAttribute('href', 'https://spandanroy.dev')
+
+    // Verify unconfigured optional service sections & fetches are omitted
+    await expect(page.locator('#reference-feed')).toHaveCount(0)
+    await expect(page.locator('#newsletter')).toHaveCount(0)
+    await expect(page.locator('a[href="#newsletter"]')).toHaveCount(0)
+    expect(optionalServiceRequests).toEqual([])
+
+    // Keyboard Tab from top of page moves focus onto interactive header controls
+    await page.keyboard.press('Tab')
+    const initialFocusedTag = await page.evaluate(() => document.activeElement?.tagName ?? '')
+    expect(['A', 'BUTTON']).toContain(initialFocusedTag)
+
+    // Verify primary & secondary hero actions and scroll cue work without obstruction
+    const seeHowLink = page.getByRole('link', { name: 'See how it works' })
+    await expect(seeHowLink).toBeVisible()
+    await expect(seeHowLink).toHaveAttribute('href', '#how-it-works')
+    await expect(page.getByRole('link', { name: 'Scroll to how it works' })).toHaveAttribute('href', '#how-it-works')
+    await seeHowLink.click()
+    await expect(page.locator('#how-it-works')).toBeVisible()
+
+    // Continuing with Tab reaches subsequent interactive controls (e.g., FAQ summary or CTA link)
+    await page.keyboard.press('Tab')
+    const postJumpFocusedTag = await page.evaluate(() => document.activeElement?.tagName ?? '')
+    expect(['A', 'BUTTON', 'SUMMARY']).toContain(postJumpFocusedTag)
+
+    // Verify Open workspace navigates to /login (which redirects signed-in users to /app)
+    const openWorkspaceLink = page.locator('#hero').getByRole('link', { name: 'Open workspace' })
+    await expect(openWorkspaceLink).toBeVisible()
+    await openWorkspaceLink.click()
     await page.waitForURL(/\/login(?:$|[?#])/)
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
 
-    // 2. Mobile landing page usability (390x844)
-    await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/')
-    await expect(page.getByRole('heading', { name: /AI is Redefining/i })).toBeVisible()
-    await assertNoPageHorizontalOverflow(page)
-    await expect(page.getByRole('link', { name: 'Login', exact: true })).toBeVisible()
-    await expect(page.getByRole('link', { name: /Explore Strategy/i })).toBeVisible()
+    // 2. Verify /intro route parity + header Login navigation
+    await page.goto('/intro')
+    await expect(page.getByRole('heading', { level: 1, name: /Plan your next\s+R&D investment/i })).toBeVisible()
+    await expect(page.locator('video source[src="/videos/intro-hero-landscape-v2.mp4"]')).toHaveCount(1)
+    const loginLink = page.locator('header').getByRole('link', { name: 'Login', exact: true })
+    await expect(loginLink).toBeVisible()
+    await loginLink.click()
+    await page.waitForURL(/\/login(?:$|[?#])/)
 
-    // 3. Reduced-motion behavior: pauses background video and removes bounce animation
+    // 3. Responsive checks across 375x812, 390x844, 768x1024 on /
+    for (const vp of [
+      { width: 375, height: 812, mobileNav: true },
+      { width: 390, height: 844, mobileNav: true },
+      { width: 768, height: 1024, mobileNav: false },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.goto('/')
+      await expect(page.getByRole('heading', { level: 1, name: /Plan your next\s+R&D investment/i })).toBeVisible()
+      await expect(page.locator('header').getByRole('link', { name: 'Login', exact: true })).toBeVisible()
+      await expect(page.locator('#hero').getByRole('link', { name: 'Open workspace' })).toBeVisible()
+      await expect(page.locator('#hero').getByRole('link', { name: 'See how it works' })).toBeVisible()
+      await assertNoPageHorizontalOverflow(page)
+
+      if (vp.mobileNav) {
+        const menuBtn = page.getByRole('button', { name: 'Open navigation menu' })
+        await expect(menuBtn).toBeVisible()
+        await menuBtn.click()
+        await expect(page.locator('#landing-mobile-nav')).toBeVisible()
+        await expect(page.locator('#landing-mobile-nav').getByRole('link', { name: 'How it works' })).toBeVisible()
+        await page.getByRole('button', { name: 'Close navigation menu' }).click()
+      }
+    }
+
+    // 4. Reduced-motion behavior on / and /intro: pauses background video and removes bounce animation
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.goto('/')
-    await expect(page.getByRole('heading', { name: /AI is Redefining/i })).toBeVisible()
-    await expect
-      .poll(async () => page.locator('video').first().evaluate((v: HTMLVideoElement) => v.paused))
-      .toBe(true)
-    await expect(page.locator('.animate-bounce')).toHaveCount(0)
+    for (const routePath of ['/', '/intro']) {
+      await page.goto(routePath)
+      await expect(page.getByRole('heading', { level: 1, name: /Plan your next\s+R&D investment/i })).toBeVisible()
+      await expect
+        .poll(async () => page.locator('video').first().evaluate((v: HTMLVideoElement) => v.paused))
+        .toBe(true)
+      await expect(page.locator('.animate-bounce')).toHaveCount(0)
+    }
   })
 })
+

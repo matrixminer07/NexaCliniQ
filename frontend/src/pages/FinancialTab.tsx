@@ -83,12 +83,12 @@ export function FinancialTab() {
   return (
     <section className="space-y-4">
       <Card>
-        <h2 className="font-display text-lg mb-1">Budget / ROI Simulator</h2>
+        <h2 className="font-display text-lg mb-1">Budget / ROI Simulator (Reference)</h2>
         <p className="text-sm text-ink-secondary mb-3">
-          Allocate $500 million across three planning tracks using the client-side assumption calculator.
+          Allocate an illustrative $500 million planning budget across three example tracks using a client-side multiplier calculator.
         </p>
         <div className="mb-4 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
-          Interactive planning calculator using fixed multiplier assumptions — not live financial forecasts or database records.
+          Illustrative planning template using fixed client-side multipliers — kept separate from your persisted, database-calculated NPV scenarios in <strong>Financial Planning</strong>.
         </div>
         <div className="grid md:grid-cols-3 gap-4">
           <div>

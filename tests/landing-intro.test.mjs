@@ -50,3 +50,50 @@ test('LandingPage preserves original cinematic intro animation, video asset, and
   assert.match(landing, /backdrop-blur-md bg-\[rgba\(10,15,30,0\.72\)\]/)
   assert.match(landing, /useReducedMotion/)
 })
+
+test('LandingPage uses honest R&D financial planning copy and removes artificial marketing claims', () => {
+  const landing = read('frontend/src/pages/LandingPage.tsx')
+
+  // Required hero copy and actions
+  assert.match(landing, /Plan your next/)
+  assert.match(landing, /R&amp;D investment/)
+  assert.match(
+    landing,
+    /Compare cash-flow scenarios, track project risks and keep a record of every revision\./
+  )
+  assert.match(landing, /Open workspace/)
+  assert.match(landing, /See how it works/)
+  assert.match(landing, /href="#how-it-works"/)
+  assert.match(landing, /aria-label="Scroll to how it works"/)
+
+  // Worked USD example & creator credit
+  assert.match(landing, /Illustrative example · USD/)
+  assert.match(landing, /\$100\.00/)
+  assert.match(landing, /\$110\.00/)
+  assert.match(landing, /\$0\.00/)
+  assert.match(landing, /\$121\.00/)
+  assert.match(landing, /\$10\.00/)
+  assert.match(landing, /https:\/\/spandanroy\.dev/)
+
+  // Removed unsupported content & broken links
+  for (const forbidden of [
+    /href="#"/,
+    /href="#stats"/,
+    /href="#pricing"/,
+    /Scroll to stats/,
+    /AI is Redefining/,
+    /430\+/,
+    /\$500M/,
+    /\$199/,
+    /Choose Plan/,
+    /Ayan Roy/i,
+    /Fagun Manna/i,
+    /COO, MidCap Biotech/,
+    /ProgressRing/,
+    /react-countup/,
+    /PharmaNexus/i,
+  ]) {
+    assert.doesNotMatch(landing, forbidden, `LandingPage should not contain ${forbidden}`)
+  }
+})
+

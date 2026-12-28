@@ -5,7 +5,7 @@ import { defineConfig, chromium } from '@playwright/test'
 const isLiveMode = process.env.PLAYWRIGHT_MODE === 'live'
 const isolatedPort = Number(process.env.PLAYWRIGHT_PORT || 4173)
 const isolatedBaseUrl = `http://127.0.0.1:${isolatedPort}`
-const liveBaseUrl = (process.env.E2E_BASE_URL || isolatedBaseUrl).replace(/\/+$/, '')
+const liveBaseUrl = (process.env.E2E_BASE_URL || '').trim().replace(/\/+$/, '')
 
 // Synthetic non-production values injected ONLY into the isolated Playwright Vite server
 // so the real Supabase client boots cleanly while Playwright intercepts all network traffic.
@@ -37,19 +37,22 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   workers: isLiveMode ? 1 : 2,
-  timeout: 45_000,
+  timeout: isLiveMode ? 120_000 : 45_000,
   expect: {
-    timeout: 10_000,
+    timeout: isLiveMode ? 15_000 : 10_000,
   },
   outputDir: 'test-results',
-  reporter: [
-    ['list'],
-    ['html', { outputFolder: 'playwright-report', open: 'never' }],
-  ],
+  reporter: isLiveMode
+    ? [['line']]
+    : [
+        ['list'],
+        ['html', { outputFolder: 'playwright-report', open: 'never' }],
+      ],
   use: {
-    baseURL: isLiveMode ? liveBaseUrl : isolatedBaseUrl,
+    baseURL: isLiveMode ? liveBaseUrl || undefined : isolatedBaseUrl,
+    storageState: undefined,
     acceptDownloads: true,
-    // Keep live traces/videos off so real credentials, tokens, or signed URLs are never persisted to artifacts.
+    // Keep live traces, screenshots, videos, and failure attachments off so real credentials, tokens, or signed URLs are never persisted.
     trace: isLiveMode ? 'off' : 'retain-on-failure',
     screenshot: isLiveMode ? 'off' : 'only-on-failure',
     video: 'off',
@@ -62,19 +65,36 @@ export default defineConfig({
   },
   webServer: isLiveMode
     ? undefined
-    : {
-        command: `npx vite --port ${isolatedPort} --strictPort --host 127.0.0.1`,
-        cwd: path.join(__dirname, 'frontend'),
-        url: isolatedBaseUrl,
-        reuseExistingServer: false,
-        timeout: 60_000,
-        env: {
-          ...process.env,
-          VITE_SUPABASE_URL: ISOLATED_SUPABASE_URL,
-          VITE_SUPABASE_ANON_KEY: ISOLATED_SUPABASE_ANON_KEY,
-          VITE_SUPABASE_GOOGLE_ENABLED: 'false',
+    : [
+        {
+          command: `npx vite --port ${isolatedPort} --strictPort --host 127.0.0.1`,
+          cwd: path.join(__dirname, 'frontend'),
+          url: isolatedBaseUrl,
+          reuseExistingServer: false,
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            VITE_SUPABASE_URL: ISOLATED_SUPABASE_URL,
+            VITE_SUPABASE_ANON_KEY: ISOLATED_SUPABASE_ANON_KEY,
+            VITE_SUPABASE_GOOGLE_ENABLED: 'false',
+            VITE_NODE_API_URL: '',
+          },
         },
-      },
+        {
+          command: `npx vite --port ${isolatedPort + 1} --strictPort --host 127.0.0.1`,
+          cwd: path.join(__dirname, 'frontend'),
+          url: `http://127.0.0.1:${isolatedPort + 1}`,
+          reuseExistingServer: false,
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            VITE_SUPABASE_URL: ISOLATED_SUPABASE_URL,
+            VITE_SUPABASE_ANON_KEY: ISOLATED_SUPABASE_ANON_KEY,
+            VITE_SUPABASE_GOOGLE_ENABLED: 'false',
+            VITE_NODE_API_URL: 'https://e2e-node-api.local/api',
+          },
+        },
+      ],
   projects: [
     {
       name: 'chromium-desktop',
