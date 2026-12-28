@@ -2,15 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AdapterError,
   buildFinancialReportDocument,
+  createDownloadGuard,
   createFinancialPlanningAdapter,
   createIdempotencyKey,
   formatCurrencyAmount,
   legacyRampInputSchema,
   parseFiniteDecimalInput,
+  redactSignedUrls,
+  sanitizeReportFilename,
   serializeFinancialReportCsv,
   serializeFinancialReportJson,
   sha256Hex,
   simpleAnnualInputSchema,
+  triggerPrivateReportBlobDownload,
   validateFinancialReportContent,
   type FinancialMethod,
   type FinancialRevisionRecord,
@@ -144,22 +148,13 @@ function hydrateFormFromRevision(rev: FinancialRevisionRecord): {
 
 function formatErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof AdapterError) {
-    return error.actionHint ? `${error.message} ${error.actionHint}` : error.message
+    const raw = error.actionHint ? `${error.message} ${error.actionHint}` : error.message
+    return redactSignedUrls(raw)
   }
   if (error instanceof Error && error.message.trim()) {
-    return error.message
+    return redactSignedUrls(error.message)
   }
   return fallback
-}
-
-function triggerSignedDownload(signedUrl: string, filename: string): void {
-  const link = document.createElement('a')
-  link.href = signedUrl
-  link.download = filename
-  link.rel = 'noopener noreferrer'
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
 }
 
 function sanitizeFilenameSegment(value: string): string {
@@ -230,8 +225,18 @@ export function FinancialPlanningTab() {
   // Side-by-side comparison state (max 4 revisions)
   const [compareRevisions, setCompareRevisions] = useState<FinancialRevisionRecord[]>([])
 
-  // Double-click / overlapping mutation guard
+  // Double-click / overlapping mutation, download, and scenario-open guards
   const inFlightRef = useRef(false)
+  const downloadGuardRef = useRef(createDownloadGuard())
+  const mountedRef = useRef(true)
+  const openRequestSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const clearPendingSaveKey = useCallback(() => {
     pendingIdempotencyKeyRef.current = null
@@ -262,6 +267,7 @@ export function FinancialPlanningTab() {
   // Clear private state on sign-out or user switch
   useEffect(() => {
     if (!isAuthenticated || !user?.id) {
+      openRequestSeqRef.current += 1
       setProjects([])
       setAllTags([])
       setRevisions([])
@@ -280,11 +286,13 @@ export function FinancialPlanningTab() {
   }, [clearPendingSaveKey, isAuthenticated, user?.id])
 
   const loadScenarioMeta = useCallback(
-    async (scenarioId: string) => {
+    async (scenarioId: string, requestSeq?: number) => {
       const [notes, tags] = await Promise.all([
         adapter.listNotesForScenario(scenarioId),
         adapter.listScenarioTags(scenarioId),
       ])
+      if (!mountedRef.current) return
+      if (requestSeq !== undefined && openRequestSeqRef.current !== requestSeq) return
       setSelectedNotes(notes)
       setSelectedTags(tags)
     },
@@ -335,10 +343,11 @@ export function FinancialPlanningTab() {
         if (options?.keepSelectedRevisionId) {
           const match = historyRes.items.find((r) => r.revision_id === options.keepSelectedRevisionId)
           if (match) {
+            const metaSeq = ++openRequestSeqRef.current
             setSelectedRevision(match)
             setActiveScenarioStatus(match.scenario_status)
             setExpectedRevisionNum(match.current_revision_num)
-            await loadScenarioMeta(match.scenario_id)
+            await loadScenarioMeta(match.scenario_id, metaSeq)
           }
         }
       } catch (err) {
@@ -356,7 +365,9 @@ export function FinancialPlanningTab() {
   }, [configured, isAuthenticated, page, appliedFilters, refreshWorkspace])
 
   const openRevision = useCallback(
-    async (rev: FinancialRevisionRecord) => {
+    async (rev: FinancialRevisionRecord, inheritedSeq?: number) => {
+      const requestSeq = inheritedSeq ?? ++openRequestSeqRef.current
+      if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return
       resetSaveMessages()
       clearPendingSaveKey()
       setExportStatus(null)
@@ -373,13 +384,17 @@ export function FinancialPlanningTab() {
       setSimpleFields(hydrated.simple)
       setLegacyFields(hydrated.legacy)
       setSelectedRevision(rev)
+      setSelectedNotes([])
+      setSelectedTags([])
       try {
-        await loadScenarioMeta(rev.scenario_id)
+        await loadScenarioMeta(rev.scenario_id, requestSeq)
       } catch (err) {
-        setExportStatus({
-          kind: 'error',
-          text: formatErrorMessage(err, 'Opened revision, but failed to load its notes and tags.'),
-        })
+        if (mountedRef.current && openRequestSeqRef.current === requestSeq) {
+          setExportStatus({
+            kind: 'error',
+            text: formatErrorMessage(err, 'Opened revision, but failed to load its notes and tags.'),
+          })
+        }
       }
     },
     [clearPendingSaveKey, loadScenarioMeta, resetSaveMessages]
@@ -388,8 +403,8 @@ export function FinancialPlanningTab() {
   useEffect(() => {
     if (!pendingOpenScenarioId || !configured || !isAuthenticated) return
     const targetId = pendingOpenScenarioId
+    const requestSeq = ++openRequestSeqRef.current
     setPendingOpenScenarioId(null)
-    let cancelled = false
     void (async () => {
       try {
         const res = await adapter.listRevisions({
@@ -398,21 +413,20 @@ export function FinancialPlanningTab() {
           page: 1,
           pageSize: 1,
         })
-        if (!cancelled && res.items[0]) {
-          await openRevision(res.items[0])
+        if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return
+        if (res.items[0]) {
+          await openRevision(res.items[0], requestSeq)
         }
       } catch (err) {
-        if (!cancelled) {
+        if (mountedRef.current && openRequestSeqRef.current === requestSeq) {
           setLoadError(formatErrorMessage(err, 'Unable to open selected scenario.'))
         }
       }
     })()
-    return () => {
-      cancelled = true
-    }
   }, [adapter, configured, isAuthenticated, openRevision, pendingOpenScenarioId, setPendingOpenScenarioId])
 
   function handleStartNewScenario() {
+    openRequestSeqRef.current += 1
     resetSaveMessages()
     clearPendingSaveKey()
     setActiveScenarioId(null)
@@ -605,13 +619,14 @@ export function FinancialPlanningTab() {
       await refreshWorkspace({ targetPage: 1 })
 
       if (confirmedRow) {
+        const metaSeq = ++openRequestSeqRef.current
         setSelectedRevision(confirmedRow)
         setActiveScenarioId(confirmedRow.scenario_id)
         setActiveScenarioStatus(confirmedRow.scenario_status)
         setExpectedRevisionNum(confirmedRow.current_revision_num)
         setViewingHistoricalRevision(confirmedRow.revision_number)
         setChangeSummary('')
-        await loadScenarioMeta(confirmedRow.scenario_id)
+        await loadScenarioMeta(confirmedRow.scenario_id, metaSeq)
       }
 
       clearPendingSaveKey()
@@ -793,6 +808,9 @@ export function FinancialPlanningTab() {
 
   async function handleExportReport(format: 'json' | 'csv') {
     if (!selectedRevision || !user?.id || inFlightRef.current) return
+    const downloadKey = `${selectedRevision.revision_id}:${format}`
+    if (!downloadGuardRef.current.acquire(downloadKey)) return
+
     inFlightRef.current = true
     setDetailBusy(true)
     setExportStatus(null)
@@ -814,8 +832,13 @@ export function FinancialPlanningTab() {
       }
 
       const checksum = await sha256Hex(content)
+      const mimeType: 'text/csv' | 'application/json' =
+        format === 'csv' ? 'text/csv' : 'application/json'
       const slug = sanitizeFilenameSegment(selectedRevision.scenario_name)
-      const filename = `${slug}-rev-${selectedRevision.revision_number}.${format}`
+      const filename = sanitizeReportFilename(
+        `${slug}-rev-${selectedRevision.revision_number}.${format}`,
+        mimeType
+      )
       const storagePath = `${user.id}/financial/${selectedRevision.scenario_id}/rev-${selectedRevision.revision_number}-${createIdempotencyKey('rpt')}.${format}`
 
       const stored = await adapter.storeAndDownloadReport({
@@ -824,16 +847,23 @@ export function FinancialPlanningTab() {
         storagePath,
         title: `${selectedRevision.scenario_name} (Rev ${selectedRevision.revision_number})`,
         reportType: format === 'csv' ? 'financial_csv' : 'transparency_json',
-        mimeType: format === 'csv' ? 'text/csv' : 'application/json',
+        mimeType,
         content,
         sha256Hex: checksum,
         idempotencyKey: createIdempotencyKey('rptmeta'),
       })
 
-      triggerSignedDownload(stored.signedUrl, filename)
+      // Reuse the already downloaded and SHA-256-verified Blob with a same-origin object URL
+      // so JSON and CSV downloads save cleanly without navigating away from the dashboard.
+      const delivered = triggerPrivateReportBlobDownload({
+        blob: stored.blob,
+        filename,
+        mimeType: stored.mimeType,
+      })
+
       setExportStatus({
         kind: 'success',
-        text: `Verified ${format.toUpperCase()} report (${stored.byteSize.toLocaleString()} bytes, SHA-256 ${checksum.slice(0, 12)}…) stored privately and downloaded.`,
+        text: `Verified ${format.toUpperCase()} report "${delivered.filename}" (${delivered.byteSize.toLocaleString()} bytes, SHA-256 ${stored.sha256Hex.slice(0, 12)}…) stored privately and downloaded.`,
       })
     } catch (err) {
       setExportStatus({
@@ -841,6 +871,7 @@ export function FinancialPlanningTab() {
         text: formatErrorMessage(err, 'Failed to store or verify the report in private storage.'),
       })
     } finally {
+      downloadGuardRef.current.release(downloadKey)
       setDetailBusy(false)
       inFlightRef.current = false
     }

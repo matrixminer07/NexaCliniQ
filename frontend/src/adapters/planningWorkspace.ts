@@ -2,6 +2,11 @@ import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/supabase'
 import { AdapterError, createMissingConfigError } from './errors'
+import {
+  mapPrivateReportDownloadError,
+  verifyPrivateReportBlob,
+  type VerifiedReportBlob,
+} from './privateReportDownload'
 
 export const riskCategorySchema = z.enum(['Data', 'Regulatory', 'Execution', 'Financial', 'Partnership', 'Clinical'])
 export const riskSeveritySchema = z.enum(['high', 'medium', 'low'])
@@ -455,6 +460,34 @@ export function createPlanningWorkspaceAdapter(client: SupabaseClient<Database> 
       return z.array(reportListItemSchema).parse(data ?? [])
     },
 
+    async downloadPrivateReport(params: {
+      storagePath: string
+      expectedSha256?: string | null
+      mimeType?: string
+    }): Promise<VerifiedReportBlob> {
+      const sb = assertClient(client, 'download report')
+      const userId = await requireUserId(sb)
+      const cleanPath = params.storagePath.replace(/^\/+/, '')
+      if (!cleanPath.startsWith(`${userId}/`) || cleanPath.includes('..')) {
+        throw new AdapterError({
+          kind: 'forbidden',
+          code: 'INVALID_STORAGE_PATH',
+          message: 'Report path is outside your private storage namespace.',
+        })
+      }
+      const { data, error } = await sb.storage.from('reports').download(cleanPath)
+      if (error || !data) {
+        throw mapPrivateReportDownloadError(
+          error ?? new Error('Report download unavailable'),
+          'Failed to download private report.'
+        )
+      }
+      return verifyPrivateReportBlob(data, {
+        expectedSha256: params.expectedSha256,
+        mimeType: params.mimeType,
+      })
+    },
+
     async getReportSignedUrl(storagePath: string): Promise<string> {
       const sb = assertClient(client, 'download report')
       const userId = await requireUserId(sb)
@@ -468,7 +501,10 @@ export function createPlanningWorkspaceAdapter(client: SupabaseClient<Database> 
       }
       const { data, error } = await sb.storage.from('reports').createSignedUrl(cleanPath, 60)
       if (error || !data?.signedUrl) {
-        throw mapError(error ?? new Error('Signed URL unavailable'), 'Failed to create report download link.')
+        throw mapPrivateReportDownloadError(
+          error ?? new Error('Signed URL unavailable'),
+          'Failed to create report download link.'
+        )
       }
       return data.signedUrl
     },

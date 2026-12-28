@@ -3,12 +3,16 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabaseClient'
 import {
   AdapterError,
+  createDownloadGuard,
   createFinancialPlanningAdapter,
   createInitialLoadState,
   createPlanningWorkspaceAdapter,
   formatCurrencyAmount,
   formatUserError,
   isUnauthorizedError,
+  redactSignedUrls,
+  sanitizeReportFilename,
+  triggerPrivateReportBlobDownload,
   type FinancialRevisionRecord,
   type LoadState,
   type ReportListItem,
@@ -32,11 +36,14 @@ export function HistoryTab() {
   )
   const [query, setQuery] = useState('')
   const [downloadError, setDownloadError] = useState<string | null>(null)
+  const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
+  const downloadGuardRef = useRef(createDownloadGuard())
   const latestRef = useRef<{ data: HistoryBundle; updatedAt: number } | null>(null)
 
   const load = useCallback(async () => {
     setDownloadError(null)
+    setDownloadSuccess(null)
     setState((prev) => ({ ...prev, status: 'loading', error: null }))
     try {
       const [revPage, reports] = await Promise.all([
@@ -102,19 +109,36 @@ export function HistoryTab() {
   }, [state.data, query])
 
   const handleDownloadReport = async (report: ReportListItem) => {
-    if (downloadingId) return
+    if (downloadGuardRef.current.isActive()) return
+    if (!downloadGuardRef.current.acquire(report.id)) return
+
     setDownloadError(null)
+    setDownloadSuccess(null)
     setDownloadingId(report.id)
     try {
-      const signedUrl = await workspaceAdapter.getReportSignedUrl(report.storage_path)
-      const anchor = document.createElement('a')
-      anchor.href = signedUrl
-      anchor.rel = 'noopener noreferrer'
-      anchor.download = report.storage_path.split('/').pop() || report.title
-      anchor.click()
+      const verified = await workspaceAdapter.downloadPrivateReport({
+        storagePath: report.storage_path,
+        expectedSha256: report.sha256_checksum,
+        mimeType: report.mime_type,
+      })
+
+      const rawFilename = report.storage_path.split('/').pop() || report.title
+      const filename = sanitizeReportFilename(rawFilename, verified.mimeType)
+      const delivered = triggerPrivateReportBlobDownload({
+        blob: verified.blob,
+        filename,
+        mimeType: verified.mimeType,
+      })
+
+      setDownloadSuccess(
+        `Verified download "${delivered.filename}" (${delivered.byteSize.toLocaleString()} bytes, SHA-256 ${verified.sha256Hex.slice(0, 12)}…) saved.`
+      )
     } catch (error) {
-      setDownloadError(formatUserError(error, 'Unable to generate private download link.'))
+      setDownloadError(
+        redactSignedUrls(formatUserError(error, 'Unable to download private report.'))
+      )
     } finally {
+      downloadGuardRef.current.release(report.id)
       setDownloadingId(null)
     }
   }
@@ -155,6 +179,12 @@ export function HistoryTab() {
       {downloadError ? (
         <div role="alert" className="rounded-lg border border-red-400/40 bg-red-500/10 px-4 py-2 text-xs text-red-100">
           {downloadError}
+        </div>
+      ) : null}
+
+      {downloadSuccess ? (
+        <div role="status" aria-live="polite" className="rounded-lg border border-emerald-400/40 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-100">
+          {downloadSuccess}
         </div>
       ) : null}
 
@@ -243,11 +273,11 @@ export function HistoryTab() {
                         <td className="text-right">
                           <button
                             type="button"
-                            className="btn-ghost text-xs"
-                            disabled={downloadingId === report.id}
+                            className="btn-ghost text-xs disabled:opacity-50"
+                            disabled={downloadingId !== null}
                             onClick={() => void handleDownloadReport(report)}
                           >
-                            {downloadingId === report.id ? 'Preparing...' : 'Download'}
+                            {downloadingId === report.id ? 'Downloading...' : 'Download'}
                           </button>
                         </td>
                       </tr>

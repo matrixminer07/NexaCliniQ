@@ -12,12 +12,16 @@ if (!globalThis.crypto) {
 
 const ROOT = process.cwd()
 const frontendRequire = createRequire(pathToFileURL(path.join(ROOT, 'frontend/package.json')))
+const moduleCache = new Map()
 
 function read(relPath) {
   return readFileSync(path.join(ROOT, relPath), 'utf8')
 }
 
 async function bundleTsModule(entryRelPath) {
+  if (moduleCache.has(entryRelPath)) {
+    return moduleCache.get(entryRelPath)
+  }
   const esbuild = frontendRequire('esbuild')
   const result = await esbuild.build({
     entryPoints: [path.join(ROOT, entryRelPath)],
@@ -31,7 +35,26 @@ async function bundleTsModule(entryRelPath) {
   })
   const code = result.outputFiles[0].text
   const dataUrl = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`
-  return import(dataUrl)
+  const mod = await import(dataUrl)
+  moduleCache.set(entryRelPath, mod)
+  return mod
+}
+
+async function withOfflineNavigator(fn) {
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { onLine: false },
+    configurable: true,
+  })
+  try {
+    return await fn()
+  } finally {
+    if (originalNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc)
+    } else {
+      delete globalThis.navigator
+    }
+  }
 }
 
 function makeMockRevision(overrides = {}) {
@@ -75,7 +98,7 @@ function makeMockRevision(overrides = {}) {
       method: 'simple_annual_npv',
       method_version: '1.0.0',
       formula: 'NPV = -initial_outlay + sum(CF_t / (1 + r)^t, t=1..N), r = discount_rate_pct / 100',
-      rounding_rule: `PostgreSQL exact NUMERIC arithmetic; round half away from zero to 2 decimal places (${currency})`,
+      rounding_rule: `PostgreSQL exact NUMERIC arithmetic; round half away from zero to ${currency === 'JPY' || currency === 'KRW' ? 0 : 2} decimal places (${currency})`,
       currency,
       currency_decimals: currency === 'JPY' || currency === 'KRW' ? 0 : 2,
       horizon_years: 1,
@@ -114,33 +137,58 @@ function makeMockRevision(overrides = {}) {
   }
 }
 
-test('input validation rejects non-finite numbers, rates <= -100%, negative outlays, and non-integer years', async () => {
+// =============================================================================
+// 1. Input Validation & Non-Finite / Boundary Rejection
+// =============================================================================
+test('input validation rejects non-finite numbers, rates <= -100%, negative outlays, >50 years, unsupported currencies, and non-integer years', async () => {
   const {
     simpleAnnualInputSchema,
     legacyRampInputSchema,
     parseFiniteDecimalInput,
-    formatCurrencyAmount,
+    createFinancialPlanningAdapter,
   } = await bundleTsModule('frontend/src/adapters/financialPlanning.ts')
 
   // Reference exact-zero input parses cleanly
-  const refOk = simpleAnnualInputSchema.safeParse({
-    currency: 'USD',
-    initial_outlay: 100,
-    annual_cash_flows: [110],
-    discount_rate_pct: 10,
-  })
-  assert.equal(refOk.success, true)
+  assert.equal(
+    simpleAnnualInputSchema.safeParse({
+      currency: 'USD',
+      initial_outlay: 100,
+      annual_cash_flows: [110],
+      discount_rate_pct: 10,
+    }).success,
+    true
+  )
 
-  // Legitimate zero inputs parse cleanly
-  const zeroOk = simpleAnnualInputSchema.safeParse({
-    currency: 'USD',
-    initial_outlay: 0,
-    annual_cash_flows: [0],
-    discount_rate_pct: 10,
-  })
-  assert.equal(zeroOk.success, true)
+  // Legitimate zero and boundary inputs parse cleanly
+  assert.equal(
+    simpleAnnualInputSchema.safeParse({
+      currency: 'USD',
+      initial_outlay: 0,
+      annual_cash_flows: [0],
+      discount_rate_pct: 0,
+    }).success,
+    true
+  )
+  assert.equal(
+    simpleAnnualInputSchema.safeParse({
+      currency: 'EUR',
+      initial_outlay: 100,
+      annual_cash_flows: Array.from({ length: 50 }, () => 10),
+      discount_rate_pct: -99.99,
+    }).success,
+    true
+  )
+  assert.equal(
+    simpleAnnualInputSchema.safeParse({
+      currency: 'JPY',
+      initial_outlay: 100,
+      annual_cash_flows: [-25, 0, 150],
+      discount_rate_pct: 1000,
+    }).success,
+    true
+  )
 
-  // Reject non-finite values
+  // Reject non-finite values in every numeric field
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.equal(
       simpleAnnualInputSchema.safeParse({
@@ -184,7 +232,7 @@ test('input validation rejects non-finite numbers, rates <= -100%, negative outl
     )
   }
 
-  // Reject negative outlay and empty cash flows
+  // Reject negative outlay, empty cash flows, >50 cash flows, and unsupported currency
   assert.equal(
     simpleAnnualInputSchema.safeParse({
       currency: 'USD',
@@ -203,44 +251,450 @@ test('input validation rejects non-finite numbers, rates <= -100%, negative outl
     }).success,
     false
   )
-
-  // Legacy schema rejects non-integer years and out-of-range probabilities
   assert.equal(
-    legacyRampInputSchema.safeParse({
+    simpleAnnualInputSchema.safeParse({
       currency: 'USD',
-      capex: 230,
-      peak_revenue: 240,
-      success_probability: 0.62,
-      discount_rate_pct: 10,
-      years: 7.5,
+      initial_outlay: 100,
+      annual_cash_flows: Array.from({ length: 51 }, () => 10),
+      discount_rate_pct: 5,
     }).success,
     false
   )
   assert.equal(
-    legacyRampInputSchema.safeParse({
-      currency: 'USD',
-      capex: 230,
-      peak_revenue: 240,
-      success_probability: 1.2,
+    simpleAnnualInputSchema.safeParse({
+      currency: 'BTC',
+      initial_outlay: 100,
+      annual_cash_flows: [110],
       discount_rate_pct: 10,
-      years: 7,
     }).success,
     false
   )
 
-  // String parser rejects NaN, Infinity, blank, and text
-  for (const raw of ['', '   ', 'NaN', 'Infinity', '-Infinity', '12abc', '1e309']) {
+  // Legacy schema rejects non-integer years, out-of-range probabilities, and negative capex/revenue
+  for (const badLegacy of [
+    { currency: 'USD', capex: 230, peak_revenue: 240, success_probability: 0.62, discount_rate_pct: 10, years: 7.5 },
+    { currency: 'USD', capex: 230, peak_revenue: 240, success_probability: 0.62, discount_rate_pct: 10, years: 0 },
+    { currency: 'USD', capex: 230, peak_revenue: 240, success_probability: 0.62, discount_rate_pct: 10, years: 51 },
+    { currency: 'USD', capex: 230, peak_revenue: 240, success_probability: 1.2, discount_rate_pct: 10, years: 7 },
+    { currency: 'USD', capex: 230, peak_revenue: 240, success_probability: -0.05, discount_rate_pct: 10, years: 7 },
+    { currency: 'USD', capex: -10, peak_revenue: 240, success_probability: 0.5, discount_rate_pct: 10, years: 7 },
+    { currency: 'USD', capex: 230, peak_revenue: -1, success_probability: 0.5, discount_rate_pct: 10, years: 7 },
+  ]) {
+    assert.equal(legacyRampInputSchema.safeParse(badLegacy).success, false)
+  }
+
+  // String parser rejects NaN, Infinity, blank, malformed signs, and text
+  for (const raw of ['', '   ', 'NaN', 'Infinity', '-Infinity', '12abc', '1e309', '--5', '12.3.4']) {
     assert.equal(parseFiniteDecimalInput(raw, 'Amount').ok, false, `Should reject "${raw}"`)
   }
   assert.deepEqual(parseFiniteDecimalInput('110.25', 'CF'), { ok: true, value: 110.25 })
+  assert.deepEqual(parseFiniteDecimalInput('-20.5', 'CF'), { ok: true, value: -20.5 })
   assert.deepEqual(parseFiniteDecimalInput('-0', 'CF'), { ok: true, value: -0 })
 
-  // Negative zero formatting normalizes to clean zero, JPY uses 0 decimals
-  assert.doesNotMatch(formatCurrencyAmount(-0, 'USD'), /-/)
-  assert.doesNotMatch(formatCurrencyAmount(1234.5, 'JPY'), /\./)
+  // Adapter enforces Zod validation BEFORE sending invalid payloads to Supabase RPC
+  let rpcCalls = 0
+  const adapter = createFinancialPlanningAdapter({
+    auth: {
+      getUser: async () => ({
+        data: { user: { id: '11111111-1111-4111-8111-111111111111' } },
+        error: null,
+      }),
+    },
+    rpc: async () => {
+      rpcCalls += 1
+      return { data: [], error: null }
+    },
+  })
+  await assert.rejects(() =>
+    adapter.saveFinancialRevision({
+      projectId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      scenarioId: null,
+      name: 'Invalid NaN save',
+      description: '',
+      method: 'simple_annual_npv',
+      inputs: {
+        currency: 'USD',
+        initial_outlay: 100,
+        annual_cash_flows: [Number.NaN],
+        discount_rate_pct: 10,
+      },
+      changeSummary: '',
+      expectedRevisionNum: null,
+      idempotencyKey: 'invalid-nan-1',
+    })
+  )
+  assert.equal(rpcCalls, 0)
 })
 
-test('exact simple annual arithmetic matches 100 / [110] / 10% = 0 and legacy formula matches node-backend', () => {
+// =============================================================================
+// 2. Decimal Precision, Currency Formatting & Rounding Contract
+// =============================================================================
+test('decimal precision and currency formatting normalize -0, respect 0-decimal vs 2-decimal currencies, and match SQL rounding contract', async () => {
+  const {
+    CURRENCY_DECIMALS,
+    SUPPORTED_CURRENCIES,
+    formatCurrencyAmount,
+    npvOutputSchema,
+  } = await bundleTsModule('frontend/src/adapters/financialPlanning.ts')
+  const migrationSql = read('supabase/migrations/20261223000005_financial_npv_rpc.sql')
+
+  // Currency decimal precision table matches ISO 4217 subset in SQL migration
+  assert.equal(SUPPORTED_CURRENCIES.length, 10)
+  for (const twoDec of ['USD', 'EUR', 'GBP', 'CHF', 'CAD', 'AUD', 'SGD', 'INR']) {
+    assert.equal(CURRENCY_DECIMALS[twoDec], 2)
+  }
+  for (const zeroDec of ['JPY', 'KRW']) {
+    assert.equal(CURRENCY_DECIMALS[zeroDec], 0)
+  }
+
+  // Negative zero normalizes to positive zero without minus sign
+  const zeroUsd = formatCurrencyAmount(-0, 'USD')
+  assert.doesNotMatch(zeroUsd, /-/)
+  assert.match(zeroUsd, /0\.00/)
+
+  // 2-decimal formatting preserves exact cents for Case 1..4 outputs
+  assert.match(formatCurrencyAmount(0, 'USD'), /0\.00/)
+  assert.match(formatCurrencyAmount(10, 'USD'), /10\.00/)
+  assert.match(formatCurrencyAmount(4.13, 'USD'), /4\.13/)
+  assert.match(formatCurrencyAmount(-20, 'USD'), /-.*20\.00|20\.00/)
+  assert.match(formatCurrencyAmount(-20, 'USD'), /-/)
+
+  // 0-decimal currencies omit fractional digits
+  assert.doesNotMatch(formatCurrencyAmount(1234.5, 'JPY'), /\./)
+  assert.doesNotMatch(formatCurrencyAmount(9876.4, 'KRW'), /\./)
+
+  // Output schema preserves exact string representation alongside rounded numeric value
+  const parsed = npvOutputSchema.parse(
+    makeMockRevision({
+      npv: 4.13,
+      outputs: {
+        ...makeMockRevision().outputs,
+        horizon_years: 2,
+        npv: 4.13,
+        npv_exact: '4.13223140495867768595',
+        pv_inflows_total: 104.13,
+        total_undiscounted_cash_flows: 120,
+        net_undiscounted_total: 20,
+        profitability_index: 1.0413,
+      },
+    }).outputs
+  )
+  assert.equal(parsed.npv, 4.13)
+  assert.equal(parsed.npv_exact, '4.13223140495867768595')
+
+  // SQL contract: exact NUMERIC, half-away-from-zero round(v_npv_exact, v_decimals), and -0 normalization
+  assert.match(migrationSql, /v_npv_rounded := round\(v_npv_exact, v_decimals\);/)
+  assert.match(migrationSql, /IF v_npv_rounded = 0 THEN\s+v_npv_rounded := 0;/)
+  assert.match(migrationSql, /round half away from zero/i)
+})
+
+// =============================================================================
+// 3. Four Independent NPV Reference Cases (Application Schema, Adapter, Report & Contract)
+//    NOTE: Production NPV arithmetic runs inside Supabase PostgreSQL RPC
+//    public.calculate_npv_simple_annual. Local Node tests verify the real
+//    frontend schemas, adapter RPC payload/response parsing, formatting, and
+//    CSV/JSON report serialization against the 4 independent reference cases;
+//    executing the PostgreSQL RPC itself requires a live database instance.
+// =============================================================================
+test('four NPV reference cases validate, pass through adapter save contract, format, and serialize accurately to CSV and JSON', async () => {
+  const {
+    simpleAnnualInputSchema,
+    createFinancialPlanningAdapter,
+    formatCurrencyAmount,
+    buildFinancialReportDocument,
+    serializeFinancialReportCsv,
+    serializeFinancialReportJson,
+    validateFinancialReportContent,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const referenceCases = [
+    {
+      label: 'Case 1: 100 / [110] / 10% -> 0.00',
+      idempotencyKey: 'npv-case-1',
+      revisionId: '10000000-0000-4000-8000-000000000001',
+      input: {
+        currency: 'USD',
+        initial_outlay: 100,
+        annual_cash_flows: [110],
+        discount_rate_pct: 10,
+      },
+      expectedNpv: 0,
+      expectedNpvExact: '0.00000000000000000000',
+      expectedFormattedPattern: /0\.00/,
+      expectedPvInflows: 100,
+      expectedUndiscounted: 110,
+      expectedNetUndiscounted: 10,
+      expectedPi: 1,
+      schedule: [
+        { year: 0, cash_flow: -100, cash_flow_exact: '-100', discount_factor: 1, present_value: -100, present_value_exact: '-100', cumulative_pv: -100 },
+        { year: 1, cash_flow: 110, cash_flow_exact: '110', discount_factor: 1.1, present_value: 100, present_value_exact: '100', cumulative_pv: 0 },
+      ],
+    },
+    {
+      label: 'Case 2: 100 / [121] / 10% -> 10.00',
+      idempotencyKey: 'npv-case-2',
+      revisionId: '10000000-0000-4000-8000-000000000002',
+      input: {
+        currency: 'USD',
+        initial_outlay: 100,
+        annual_cash_flows: [121],
+        discount_rate_pct: 10,
+      },
+      expectedNpv: 10,
+      expectedNpvExact: '10.00000000000000000000',
+      expectedFormattedPattern: /10\.00/,
+      expectedPvInflows: 110,
+      expectedUndiscounted: 121,
+      expectedNetUndiscounted: 21,
+      expectedPi: 1.1,
+      schedule: [
+        { year: 0, cash_flow: -100, cash_flow_exact: '-100', discount_factor: 1, present_value: -100, present_value_exact: '-100', cumulative_pv: -100 },
+        { year: 1, cash_flow: 121, cash_flow_exact: '121', discount_factor: 1.1, present_value: 110, present_value_exact: '110', cumulative_pv: 10 },
+      ],
+    },
+    {
+      label: 'Case 3: 100 / [60, 60] / 10% -> 4.13',
+      idempotencyKey: 'npv-case-3',
+      revisionId: '10000000-0000-4000-8000-000000000003',
+      input: {
+        currency: 'USD',
+        initial_outlay: 100,
+        annual_cash_flows: [60, 60],
+        discount_rate_pct: 10,
+      },
+      expectedNpv: 4.13,
+      expectedNpvExact: '4.13223140495867768595',
+      expectedFormattedPattern: /4\.13/,
+      expectedPvInflows: 104.13,
+      expectedUndiscounted: 120,
+      expectedNetUndiscounted: 20,
+      expectedPi: 1.0413,
+      schedule: [
+        { year: 0, cash_flow: -100, cash_flow_exact: '-100', discount_factor: 1, present_value: -100, present_value_exact: '-100', cumulative_pv: -100 },
+        { year: 1, cash_flow: 60, cash_flow_exact: '60', discount_factor: 1.1, present_value: 54.55, present_value_exact: '54.54545454545454545455', cumulative_pv: -45.45 },
+        { year: 2, cash_flow: 60, cash_flow_exact: '60', discount_factor: 1.21, present_value: 49.59, present_value_exact: '49.58677685950413223140', cumulative_pv: 4.13 },
+      ],
+    },
+    {
+      label: 'Case 4: 100 / [80] / 0% -> -20.00',
+      idempotencyKey: 'npv-case-4',
+      revisionId: '10000000-0000-4000-8000-000000000004',
+      input: {
+        currency: 'USD',
+        initial_outlay: 100,
+        annual_cash_flows: [80],
+        discount_rate_pct: 0,
+      },
+      expectedNpv: -20,
+      expectedNpvExact: '-20.00000000000000000000',
+      expectedFormattedPattern: /-.*20\.00/,
+      expectedPvInflows: 80,
+      expectedUndiscounted: 80,
+      expectedNetUndiscounted: -20,
+      expectedPi: 0.8,
+      schedule: [
+        { year: 0, cash_flow: -100, cash_flow_exact: '-100', discount_factor: 1, present_value: -100, present_value_exact: '-100', cumulative_pv: -100 },
+        { year: 1, cash_flow: 80, cash_flow_exact: '80', discount_factor: 1, present_value: 80, present_value_exact: '80', cumulative_pv: -20 },
+      ],
+    },
+  ]
+
+  const fixtureByKey = new Map(referenceCases.map((c) => [c.idempotencyKey, c]))
+  const capturedRpcArgs = []
+
+  const mockClient = {
+    auth: {
+      getUser: async () => ({
+        data: { user: { id: '11111111-1111-4111-8111-111111111111' } },
+        error: null,
+      }),
+    },
+    rpc: async (fnName, args) => {
+      assert.equal(fnName, 'save_financial_scenario_revision')
+      capturedRpcArgs.push(args)
+      const c = fixtureByKey.get(args.p_idempotency_key)
+      assert.ok(c, `Unexpected idempotency key ${args.p_idempotency_key}`)
+      const rev = makeMockRevision({
+        revision_id: c.revisionId,
+        scenario_name: c.label,
+        idempotency_key: c.idempotencyKey,
+        npv: c.expectedNpv,
+        inputs: {
+          domain: 'financial_planning',
+          method: 'simple_annual_npv',
+          method_version: '1.0.0',
+          ...c.input,
+        },
+        outputs: {
+          ...makeMockRevision().outputs,
+          horizon_years: c.input.annual_cash_flows.length,
+          npv: c.expectedNpv,
+          npv_exact: c.expectedNpvExact,
+          pv_inflows_total: c.expectedPvInflows,
+          total_undiscounted_cash_flows: c.expectedUndiscounted,
+          net_undiscounted_total: c.expectedNetUndiscounted,
+          profitability_index: c.expectedPi,
+          schedule: c.schedule,
+        },
+      })
+      return {
+        data: [
+          {
+            scenario_id: rev.scenario_id,
+            revision_id: rev.revision_id,
+            revision_number: 1,
+            owner_id: rev.owner_id,
+            created_at: rev.created_at,
+            inputs: rev.inputs,
+            outputs: rev.outputs,
+            replayed: false,
+          },
+        ],
+        error: null,
+      }
+    },
+  }
+
+  const adapter = createFinancialPlanningAdapter(mockClient)
+
+  for (const c of referenceCases) {
+    // 1) Schema validates exact reference inputs without mutating them
+    const parsedInput = simpleAnnualInputSchema.parse(c.input)
+    assert.deepEqual(parsedInput, c.input, `${c.label}: input altered by schema`)
+
+    // 2) Adapter transmits exact validated inputs and parses authoritative output schema
+    const saved = await adapter.saveFinancialRevision({
+      projectId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      scenarioId: null,
+      name: c.label,
+      description: c.label,
+      method: 'simple_annual_npv',
+      inputs: parsedInput,
+      changeSummary: c.label,
+      expectedRevisionNum: null,
+      idempotencyKey: c.idempotencyKey,
+    })
+
+    assert.equal(saved.outputs.npv, c.expectedNpv, `${c.label}: NPV mismatch`)
+    assert.equal(saved.outputs.npv_exact, c.expectedNpvExact, `${c.label}: exact NPV mismatch`)
+    assert.equal(saved.outputs.horizon_years, c.input.annual_cash_flows.length)
+    assert.equal(saved.outputs.schedule.length, c.input.annual_cash_flows.length + 1)
+
+    // 3) Currency display formatting matches expected 2-decimal output
+    const formatted = formatCurrencyAmount(saved.outputs.npv, saved.outputs.currency)
+    assert.match(formatted, c.expectedFormattedPattern, `${c.label}: formatted "${formatted}"`)
+
+    // 4) CSV and JSON reports preserve exact expected values and pass integrity validation
+    const revRecord = makeMockRevision({
+      revision_id: saved.revision_id,
+      scenario_name: c.label,
+      idempotency_key: c.idempotencyKey,
+      created_at: saved.created_at,
+      npv: saved.outputs.npv,
+      inputs: saved.inputs,
+      outputs: saved.outputs,
+    })
+    const doc = buildFinancialReportDocument(revRecord, [], [])
+    const jsonText = serializeFinancialReportJson(doc)
+    const csvText = serializeFinancialReportCsv(doc)
+    const expectedMeta = {
+      revisionId: revRecord.revision_id,
+      currency: revRecord.currency,
+      savedAtUtc: revRecord.created_at,
+    }
+
+    assert.deepEqual(validateFinancialReportContent('json', jsonText, expectedMeta), { ok: true })
+    assert.deepEqual(validateFinancialReportContent('csv', csvText, expectedMeta), { ok: true })
+
+    const parsedJson = JSON.parse(jsonText)
+    assert.equal(parsedJson.results.npv, c.expectedNpv)
+    assert.equal(parsedJson.results.npv_exact, c.expectedNpvExact)
+    assert.equal(parsedJson.results.schedule.length, c.schedule.length)
+    assert.deepEqual(parsedJson.inputs.annual_cash_flows, c.input.annual_cash_flows)
+  }
+
+  // Confirm all 4 exact RPC payloads were sent without altering input cash flows or discount rates
+  assert.equal(capturedRpcArgs.length, 4)
+  assert.deepEqual(capturedRpcArgs[0].p_inputs.annual_cash_flows, [110])
+  assert.deepEqual(capturedRpcArgs[1].p_inputs.annual_cash_flows, [121])
+  assert.deepEqual(capturedRpcArgs[2].p_inputs.annual_cash_flows, [60, 60])
+  assert.deepEqual(capturedRpcArgs[3].p_inputs.annual_cash_flows, [80])
+  assert.equal(capturedRpcArgs[3].p_inputs.discount_rate_pct, 0)
+})
+
+// =============================================================================
+// 4. Negative and Zero Cash Flows & Zero Outlay (Null Profitability Index)
+// =============================================================================
+test('negative and zero cash flows validate cleanly and serialize null profitability index safely', async () => {
+  const {
+    simpleAnnualInputSchema,
+    npvOutputSchema,
+    buildFinancialReportDocument,
+    serializeFinancialReportCsv,
+    serializeFinancialReportJson,
+    validateFinancialReportContent,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const zeroOutlayInput = simpleAnnualInputSchema.parse({
+    currency: 'USD',
+    initial_outlay: 0,
+    annual_cash_flows: [0],
+    discount_rate_pct: 0,
+  })
+  assert.equal(zeroOutlayInput.initial_outlay, 0)
+
+  const mixedNegativeInput = simpleAnnualInputSchema.parse({
+    currency: 'EUR',
+    initial_outlay: 100,
+    annual_cash_flows: [-25, 0, 150],
+    discount_rate_pct: 10,
+  })
+  assert.deepEqual(mixedNegativeInput.annual_cash_flows, [-25, 0, 150])
+
+  const zeroRev = makeMockRevision({
+    revision_id: '10000000-0000-4000-8000-000000000010',
+    scenario_name: 'Zero outlay and zero cash flow',
+    npv: 0,
+    inputs: {
+      domain: 'financial_planning',
+      method: 'simple_annual_npv',
+      method_version: '1.0.0',
+      ...zeroOutlayInput,
+    },
+    outputs: npvOutputSchema.parse({
+      ...makeMockRevision().outputs,
+      npv: 0,
+      npv_exact: '0',
+      pv_inflows_total: 0,
+      total_undiscounted_cash_flows: 0,
+      net_undiscounted_total: 0,
+      profitability_index: null,
+      schedule: [
+        { year: 0, cash_flow: 0, cash_flow_exact: '0', discount_factor: 1, present_value: 0, present_value_exact: '0', cumulative_pv: 0 },
+        { year: 1, cash_flow: 0, cash_flow_exact: '0', discount_factor: 1, present_value: 0, present_value_exact: '0', cumulative_pv: 0 },
+      ],
+    }),
+  })
+
+  const doc = buildFinancialReportDocument(zeroRev, [], [])
+  const csv = serializeFinancialReportCsv(doc)
+  const json = serializeFinancialReportJson(doc)
+  assert.match(csv, /Result,Profitability Index,N\/A,ratio/)
+  assert.equal(JSON.parse(json).results.profitability_index, null)
+  assert.deepEqual(
+    validateFinancialReportContent('csv', csv, {
+      revisionId: zeroRev.revision_id,
+      currency: zeroRev.currency,
+      savedAtUtc: zeroRev.created_at,
+    }),
+    { ok: true }
+  )
+})
+
+// =============================================================================
+// 5. SQL Migration Exact NUMERIC Arithmetic, Security & Legacy Formula Parity
+// =============================================================================
+test('exact simple annual arithmetic matches SQL NUMERIC contract, preserves RPC security, and matches legacy node-backend formula', () => {
   const migrationSql = read('supabase/migrations/20261223000005_financial_npv_rpc.sql')
   const nodeBackendApp = read('node-backend/src/app.js')
   const docs = read('docs/financial-methods.md')
@@ -251,13 +705,15 @@ test('exact simple annual arithmetic matches 100 / [110] / 10% = 0 and legacy fo
   assert.match(migrationSql, /IF v_npv_rounded = 0 THEN\s+v_npv_rounded := 0;/)
   assert.doesNotMatch(migrationSql, /\b(double precision|float4|float8|real)\b/i)
 
-  // Security & concurrency guarantees
+  // Security, immutability & concurrency guarantees
   assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.calculate_npv_simple_annual[\s\S]*FROM PUBLIC, anon;/)
   assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.calculate_npv_legacy_ramp[\s\S]*FROM PUBLIC, anon;/)
   assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.save_financial_scenario_revision[\s\S]*FROM PUBLIC, anon;/)
+  assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.duplicate_financial_scenario[\s\S]*FROM PUBLIC, anon;/)
+  assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.archive_financial_scenario[\s\S]*FROM PUBLIC, anon;/)
   assert.match(migrationSql, /REVOKE ALL ON TABLE public\.financial_revision_history_v FROM PUBLIC, anon;/)
   assert.match(migrationSql, /CREATE OR REPLACE VIEW public\.financial_revision_history_v[\s\S]*security_invoker = true/)
-  assert.match(migrationSql, /FOR UPDATE;/)
+  assert.match(migrationSql, /AND s\.status = 'active'\s+FOR UPDATE;/)
   assert.match(migrationSql, /CONCURRENT_EDIT:/)
   assert.match(migrationSql, /ERRCODE = '40001'/)
 
@@ -275,12 +731,268 @@ test('exact simple annual arithmetic matches 100 / [110] / 10% = 0 and legacy fo
   assert.match(docs, /110/)
 })
 
-test('adapter handles offline save failure, idempotent retry without duplicates, 40001 conflict, and empty accounts', async () => {
+// =============================================================================
+// 6. Immutable Revision History, Duplication Lineage & Archive Write Rejection
+// =============================================================================
+test('immutable revision history preserves prior revisions, tracks duplicate lineage, and blocks edits after archive', async () => {
+  const {
+    createFinancialPlanningAdapter,
+    buildFinancialReportDocument,
+    AdapterError,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const ownerId = '11111111-1111-4111-8111-111111111111'
+  const projectId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const scenarios = new Map()
+  const revisions = []
+  let seq = 0
+
+  const mockClient = {
+    auth: {
+      getUser: async () => ({ data: { user: { id: ownerId } }, error: null }),
+    },
+    from: (table) => {
+      assert.equal(table, 'financial_revision_history_v')
+      let filterScenarioId = null
+      const builder = {
+        select: () => builder,
+        eq: (col, val) => {
+          if (col === 'scenario_id') filterScenarioId = val
+          return builder
+        },
+        order: () => builder,
+        range: async () => {
+          const rows = revisions
+            .filter((r) => (!filterScenarioId ? true : r.scenario_id === filterScenarioId))
+            .slice()
+            .reverse()
+          return { data: rows, error: null, count: rows.length }
+        },
+      }
+      return builder
+    },
+    rpc: async (fnName, args) => {
+      if (fnName === 'save_financial_scenario_revision') {
+        let scenarioId = args.p_scenario_id
+        let nextRevNum = 1
+        if (scenarioId) {
+          const sc = scenarios.get(scenarioId)
+          if (!sc || sc.status !== 'active') {
+            return {
+              data: null,
+              error: { code: '42501', message: 'Scenario not found, archived, or owned by another user' },
+            }
+          }
+          if (args.p_expected_revision_num != null && sc.current_revision_num !== args.p_expected_revision_num) {
+            return {
+              data: null,
+              error: { code: '40001', message: 'CONCURRENT_EDIT: stale revision' },
+            }
+          }
+          sc.current_revision_num += 1
+          nextRevNum = sc.current_revision_num
+        } else {
+          seq += 1
+          scenarioId = `20000000-0000-4000-8000-00000000000${seq}`
+          scenarios.set(scenarioId, {
+            id: scenarioId,
+            name: args.p_name,
+            status: 'active',
+            current_revision_num: 1,
+          })
+        }
+
+        const revId = `30000000-0000-4000-8000-00000000000${revisions.length + 1}`
+        const isRev2 = nextRevNum === 2
+        const revRecord = makeMockRevision({
+          revision_id: revId,
+          scenario_id: scenarioId,
+          project_id: projectId,
+          owner_id: ownerId,
+          scenario_name: args.p_name,
+          scenario_status: 'active',
+          current_revision_num: nextRevNum,
+          revision_number: nextRevNum,
+          change_summary: args.p_change_summary,
+          idempotency_key: args.p_idempotency_key,
+          created_at: `2026-12-23T10:0${revisions.length}:00.000Z`,
+          npv: isRev2 ? 10 : 0,
+          inputs: {
+            domain: 'financial_planning',
+            method: 'simple_annual_npv',
+            method_version: '1.0.0',
+            ...args.p_inputs,
+          },
+          outputs: {
+            ...makeMockRevision().outputs,
+            npv: isRev2 ? 10 : 0,
+            npv_exact: isRev2 ? '10' : '0',
+          },
+        })
+        // Freeze revision snapshot to assert immutability
+        revisions.push(Object.freeze(revRecord))
+        return {
+          data: [
+            {
+              scenario_id: revRecord.scenario_id,
+              revision_id: revRecord.revision_id,
+              revision_number: revRecord.revision_number,
+              owner_id: revRecord.owner_id,
+              created_at: revRecord.created_at,
+              inputs: revRecord.inputs,
+              outputs: revRecord.outputs,
+              replayed: false,
+            },
+          ],
+          error: null,
+        }
+      }
+
+      if (fnName === 'duplicate_financial_scenario') {
+        const src = revisions.find((r) => r.revision_id === args.p_source_revision_id)
+        assert.ok(src, 'Source revision must exist')
+        seq += 1
+        const newScenarioId = `20000000-0000-4000-8000-00000000000${seq}`
+        scenarios.set(newScenarioId, {
+          id: newScenarioId,
+          name: args.p_new_name,
+          status: 'active',
+          current_revision_num: 1,
+        })
+        const dupRev = makeMockRevision({
+          revision_id: `30000000-0000-4000-8000-00000000000${revisions.length + 1}`,
+          scenario_id: newScenarioId,
+          project_id: projectId,
+          owner_id: ownerId,
+          scenario_name: args.p_new_name,
+          revision_number: 1,
+          current_revision_num: 1,
+          npv: src.npv,
+          inputs: {
+            ...src.inputs,
+            duplicated_from_scenario_id: src.scenario_id,
+            duplicated_from_revision_num: src.revision_number,
+          },
+          outputs: src.outputs,
+        })
+        revisions.push(Object.freeze(dupRev))
+        return {
+          data: [
+            {
+              scenario_id: dupRev.scenario_id,
+              revision_id: dupRev.revision_id,
+              revision_number: 1,
+              owner_id: dupRev.owner_id,
+              created_at: dupRev.created_at,
+              inputs: dupRev.inputs,
+              outputs: dupRev.outputs,
+              replayed: false,
+            },
+          ],
+          error: null,
+        }
+      }
+
+      if (fnName === 'archive_financial_scenario') {
+        const sc = scenarios.get(args.p_scenario_id)
+        if (!sc || sc.status !== 'active') return { data: false, error: null }
+        sc.status = 'archived'
+        return { data: true, error: null }
+      }
+
+      throw new Error(`Unexpected RPC ${fnName}`)
+    },
+  }
+
+  const adapter = createFinancialPlanningAdapter(mockClient)
+
+  // Commit Rev 1 (Case 1: 100 / [110] / 10% -> 0)
+  const rev1 = await adapter.saveFinancialRevision({
+    projectId,
+    scenarioId: null,
+    name: 'Phase II Valuation',
+    description: 'Base case',
+    method: 'simple_annual_npv',
+    inputs: { currency: 'USD', initial_outlay: 100, annual_cash_flows: [110], discount_rate_pct: 10 },
+    changeSummary: 'Initial base case',
+    expectedRevisionNum: null,
+    idempotencyKey: 'hist-rev-1',
+  })
+  assert.equal(rev1.revision_number, 1)
+  assert.equal(rev1.outputs.npv, 0)
+
+  // Commit Rev 2 (Case 2: 100 / [121] / 10% -> 10)
+  const rev2 = await adapter.saveFinancialRevision({
+    projectId,
+    scenarioId: rev1.scenario_id,
+    name: 'Phase II Valuation',
+    description: 'Upside case',
+    method: 'simple_annual_npv',
+    inputs: { currency: 'USD', initial_outlay: 100, annual_cash_flows: [121], discount_rate_pct: 10 },
+    changeSummary: 'Updated Year 1 inflow to 121',
+    expectedRevisionNum: 1,
+    idempotencyKey: 'hist-rev-2',
+  })
+  assert.equal(rev2.revision_number, 2)
+  assert.equal(rev2.outputs.npv, 10)
+
+  // List history: Rev 1 remains immutable alongside Rev 2
+  const history = await adapter.listRevisions({ scenarioId: rev1.scenario_id, page: 1, pageSize: 10 })
+  assert.equal(history.total, 2)
+  const storedRev1 = history.items.find((item) => item.revision_number === 1)
+  const storedRev2 = history.items.find((item) => item.revision_number === 2)
+  assert.ok(storedRev1 && storedRev2)
+  assert.equal(storedRev1.npv, 0)
+  assert.deepEqual(storedRev1.inputs.annual_cash_flows, [110])
+  assert.equal(storedRev2.npv, 10)
+  assert.deepEqual(storedRev2.inputs.annual_cash_flows, [121])
+
+  // Duplicate from Rev 1 carries explicit provenance lineage into report document
+  const dup = await adapter.duplicateScenario({
+    sourceScenarioId: rev1.scenario_id,
+    newName: 'Phase II Valuation (Sensitivity Copy)',
+    sourceRevisionId: rev1.revision_id,
+    idempotencyKey: 'hist-dup-1',
+  })
+  assert.notEqual(dup.scenario_id, rev1.scenario_id)
+  assert.equal(dup.revision_number, 1)
+  assert.equal(dup.inputs.duplicated_from_scenario_id, rev1.scenario_id)
+  assert.equal(dup.inputs.duplicated_from_revision_num, 1)
+
+  const dupHistory = await adapter.listRevisions({ scenarioId: dup.scenario_id })
+  const dupDoc = buildFinancialReportDocument(dupHistory.items[0], [], [])
+  assert.equal(dupDoc.provenance.duplicated_from_scenario_id, rev1.scenario_id)
+  assert.equal(dupDoc.provenance.duplicated_from_revision_num, 1)
+
+  // Archive original scenario and confirm subsequent saves are rejected
+  assert.equal(await adapter.archiveScenario(rev1.scenario_id), true)
+  await assert.rejects(
+    () =>
+      adapter.saveFinancialRevision({
+        projectId,
+        scenarioId: rev1.scenario_id,
+        name: 'Attempted edit after archive',
+        description: '',
+        method: 'simple_annual_npv',
+        inputs: { currency: 'USD', initial_outlay: 100, annual_cash_flows: [130], discount_rate_pct: 10 },
+        changeSummary: 'Should fail',
+        expectedRevisionNum: 2,
+        idempotencyKey: 'hist-rev-archived-fail',
+      }),
+    (err) => err instanceof AdapterError && err.kind === 'forbidden' && err.code === '42501'
+  )
+})
+
+// =============================================================================
+// 7. Empty Workspace, Offline Failure, Duplicate Submission / Idempotent Retry & 40001 Conflict
+// =============================================================================
+test('adapter handles empty accounts, offline save failure, idempotent retry without duplicates, and 40001 concurrent edit conflict', async () => {
   const { createFinancialPlanningAdapter, AdapterError } = await bundleTsModule('frontend/src/adapters/index.ts')
 
-  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   const committedByKey = new Map()
+  const projectsByKey = new Map()
   let insertCount = 0
+  let projectInsertCount = 0
   let nextRpcError = null
 
   const mockClient = {
@@ -291,13 +1003,17 @@ test('adapter handles offline save failure, idempotent retry without duplicates,
       }),
     },
     from: (table) => {
+      let filterIdemKey = null
       const result =
         table === 'projects' || table === 'tags'
           ? { data: [], error: null }
           : { data: [], error: null, count: 0 }
       const builder = {
         select: () => builder,
-        eq: () => builder,
+        eq: (col, val) => {
+          if (col === 'idempotency_key') filterIdemKey = val
+          return builder
+        },
         in: () => builder,
         or: () => builder,
         gte: () => builder,
@@ -305,7 +1021,30 @@ test('adapter handles offline save failure, idempotent retry without duplicates,
         ilike: () => builder,
         order: () => builder,
         range: async () => result,
-        maybeSingle: async () => ({ data: null, error: null }),
+        maybeSingle: async () => {
+          if (table === 'projects' && filterIdemKey && projectsByKey.has(filterIdemKey)) {
+            return { data: projectsByKey.get(filterIdemKey), error: null }
+          }
+          return { data: null, error: null }
+        },
+        insert: (payload) => ({
+          select: () => ({
+            single: async () => {
+              projectInsertCount += 1
+              const row = {
+                id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+                owner_id: payload.owner_id,
+                name: payload.name,
+                description: payload.description,
+                status: 'active',
+                created_at: '2026-12-23T10:00:00.000Z',
+                updated_at: '2026-12-23T10:00:00.000Z',
+              }
+              projectsByKey.set(payload.idempotency_key, row)
+              return { data: row, error: null }
+            },
+          }),
+        }),
         then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
       }
       return builder
@@ -350,12 +1089,14 @@ test('adapter handles offline save failure, idempotent retry without duplicates,
   assert.equal(history.total, 0)
   assert.deepEqual(history.items, [])
 
+  // Project creation idempotent retry prevents duplicate project rows
+  const createdProj = await adapter.createProject({ name: 'Oncology Planning', idempotencyKey: 'prj-key-1' })
+  const retriedProj = await adapter.createProject({ name: 'Oncology Planning', idempotencyKey: 'prj-key-1' })
+  assert.equal(createdProj.id, retriedProj.id)
+  assert.equal(projectInsertCount, 1)
+
   // Offline save fails with typed network error and commits nothing
-  Object.defineProperty(globalThis, 'navigator', {
-    value: { onLine: false },
-    configurable: true,
-  })
-  try {
+  await withOfflineNavigator(async () => {
     await assert.rejects(
       () =>
         adapter.saveFinancialRevision({
@@ -372,13 +1113,7 @@ test('adapter handles offline save failure, idempotent retry without duplicates,
       (err) => err instanceof AdapterError && err.kind === 'network' && err.code === 'OFFLINE'
     )
     assert.equal(insertCount, 0)
-  } finally {
-    if (originalNavigatorDesc) {
-      Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc)
-    } else {
-      delete globalThis.navigator
-    }
-  }
+  })
 
   // Reconnect and save with the exact same idempotency key — commits once
   const first = await adapter.saveFinancialRevision({
@@ -396,7 +1131,7 @@ test('adapter handles offline save failure, idempotent retry without duplicates,
   assert.equal(first.replayed, false)
   assert.equal(insertCount, 1)
 
-  // Retry with the same key replays without creating a duplicate row
+  // Duplicate submission / retry with the same key replays without creating a duplicate row
   const retry = await adapter.saveFinancialRevision({
     projectId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
     scenarioId: null,
@@ -434,25 +1169,130 @@ test('adapter handles offline save failure, idempotent retry without duplicates,
   )
 })
 
-test('report serialization escapes CSV formulas, validates provenance/checksum, and blocks path traversal', async () => {
+// =============================================================================
+// 8. Scenario Comparison Contract (4-Revision Cap, Mixed Currency & Method Warnings)
+// =============================================================================
+test('scenario comparison enforces 4-revision cap and warns on mixed currencies (no FX) and mixed methods', async () => {
+  const { financialRevisionRowSchema, formatCurrencyAmount } = await bundleTsModule(
+    'frontend/src/adapters/financialPlanning.ts'
+  )
+  const comparePanelSrc = read('frontend/src/components/financial/FinancialComparePanel.tsx')
+  const financialTabSrc = read('frontend/src/pages/FinancialPlanningTab.tsx')
+
+  const revs = [
+    financialRevisionRowSchema.parse(
+      makeMockRevision({
+        revision_id: '40000000-0000-4000-8000-000000000001',
+        scenario_name: 'USD Simple Base',
+        currency: 'USD',
+        method: 'simple_annual_npv',
+        npv: 0,
+      })
+    ),
+    financialRevisionRowSchema.parse(
+      makeMockRevision({
+        revision_id: '40000000-0000-4000-8000-000000000002',
+        scenario_name: 'EUR Simple Upside',
+        currency: 'EUR',
+        method: 'simple_annual_npv',
+        npv: 4.13,
+        outputs: { ...makeMockRevision({ currency: 'EUR' }).outputs, currency: 'EUR', npv: 4.13, npv_exact: '4.132231' },
+      })
+    ),
+    financialRevisionRowSchema.parse(
+      makeMockRevision({
+        revision_id: '40000000-0000-4000-8000-000000000003',
+        scenario_name: 'USD Legacy Heuristic',
+        currency: 'USD',
+        method: 'legacy_ramp_npv',
+        method_version: 'legacy-1.0.0',
+        npv: 10,
+        rnpv: 9.2,
+        outputs: {
+          ...makeMockRevision().outputs,
+          method: 'legacy_ramp_npv',
+          method_version: 'legacy-1.0.0',
+          npv: 10,
+          npv_exact: '10',
+          rnpv: 9.2,
+        },
+      })
+    ),
+  ]
+
+  // Distinct currencies and methods are preserved verbatim without silent FX conversion
+  const currencies = new Set(revs.map((r) => r.currency))
+  const methods = new Set(revs.map((r) => r.method))
+  assert.equal(currencies.size, 2)
+  assert.equal(methods.size, 2)
+  assert.notEqual(
+    formatCurrencyAmount(revs[0].outputs.npv, revs[0].outputs.currency),
+    formatCurrencyAmount(revs[1].outputs.npv, revs[1].outputs.currency)
+  )
+
+  // Verify real UI comparison wiring enforces the 4-item limit and explicit warning banners
+  assert.match(financialTabSrc, /if \(prev\.length >= 4\) return prev/)
+  assert.match(comparePanelSrc, /selected revisions use different currencies — no FX conversion is applied/)
+  assert.match(comparePanelSrc, /selected revisions use different calculation methods/)
+  assert.match(comparePanelSrc, /\(\{revisions\.length\}\/4\)/)
+})
+
+// =============================================================================
+// 9. Report Serialization Accuracy & CSV Formula Injection Protection
+// =============================================================================
+test('report serialization escapes all CSV formula injection prefixes (=, +, -, @, tab, CR) and validates JSON/CSV integrity', async () => {
   const {
-    AdapterError,
     buildFinancialReportDocument,
-    createFinancialPlanningAdapter,
     serializeFinancialReportCsv,
     serializeFinancialReportJson,
-    sha256Hex,
     validateFinancialReportContent,
   } = await bundleTsModule('frontend/src/adapters/index.ts')
 
-  const rev = makeMockRevision()
+  const rev = makeMockRevision({
+    scenario_name: '=HYPERLINK("https://evil.example","Click")',
+  })
   const notes = [
     {
-      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
       scenario_id: rev.scenario_id,
       body: '=SUM(A1:A10) potential formula injection',
       created_at: '2026-12-23T10:05:00.000Z',
       updated_at: '2026-12-23T10:05:00.000Z',
+    },
+    {
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2',
+      scenario_id: rev.scenario_id,
+      body: '+1+1 leading plus payload',
+      created_at: '2026-12-23T10:06:00.000Z',
+      updated_at: '2026-12-23T10:06:00.000Z',
+    },
+    {
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd3',
+      scenario_id: rev.scenario_id,
+      body: '-2+3 leading minus payload',
+      created_at: '2026-12-23T10:07:00.000Z',
+      updated_at: '2026-12-23T10:07:00.000Z',
+    },
+    {
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4',
+      scenario_id: rev.scenario_id,
+      body: '@SUM(1+1) leading at payload',
+      created_at: '2026-12-23T10:08:00.000Z',
+      updated_at: '2026-12-23T10:08:00.000Z',
+    },
+    {
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd5',
+      scenario_id: rev.scenario_id,
+      body: '\t=1+1 leading tab payload',
+      created_at: '2026-12-23T10:09:00.000Z',
+      updated_at: '2026-12-23T10:09:00.000Z',
+    },
+    {
+      id: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd6',
+      scenario_id: rev.scenario_id,
+      body: '\r=1+1 leading CR payload',
+      created_at: '2026-12-23T10:10:00.000Z',
+      updated_at: '2026-12-23T10:10:00.000Z',
     },
   ]
   const tags = [{ id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'zero-check', color: null }]
@@ -460,32 +1300,71 @@ test('report serialization escapes CSV formulas, validates provenance/checksum, 
   const doc = buildFinancialReportDocument(rev, notes, tags)
   const expected = { revisionId: rev.revision_id, currency: rev.currency, savedAtUtc: rev.created_at }
 
-  // JSON report passes content validation
+  // JSON report passes validation and round-trips exact structured fields
   const jsonContent = serializeFinancialReportJson(doc)
   assert.deepEqual(validateFinancialReportContent('json', jsonContent, expected), { ok: true })
+  const parsed = JSON.parse(jsonContent)
+  assert.equal(parsed.provenance.revision_id, rev.revision_id)
+  assert.equal(parsed.provenance.currency, 'USD')
+  assert.equal(parsed.notes.length, 6)
+  assert.deepEqual(parsed.tags, ['zero-check'])
+  assert.ok(parsed.limitations.length >= 4)
 
-  // Tampered revision_id or empty JSON is rejected
-  const tamperedJson = jsonContent.replace(rev.revision_id, '99999999-9999-4999-8999-999999999999')
-  assert.equal(validateFinancialReportContent('json', tamperedJson, expected).ok, false)
+  // Tampered metadata, wrong currency, invalid JSON, or empty JSON are rejected
+  assert.equal(
+    validateFinancialReportContent('json', jsonContent.replace(rev.revision_id, '99999999-9999-4999-8999-999999999999'), expected).ok,
+    false
+  )
+  assert.equal(validateFinancialReportContent('json', jsonContent, { ...expected, currency: 'EUR' }).ok, false)
   assert.equal(validateFinancialReportContent('json', '{}', expected).ok, false)
+  assert.equal(validateFinancialReportContent('json', '{broken json', expected).ok, false)
 
-  // CSV report passes validation and neutralizes leading '=' formula
+  // CSV report passes validation and neutralizes all 6 formula prefixes
   const csvContent = serializeFinancialReportCsv(doc)
   assert.deepEqual(validateFinancialReportContent('csv', csvContent, expected), { ok: true })
+  assert.match(csvContent, /'=HYPERLINK\(/)
   assert.match(csvContent, /'=SUM\(A1:A10\)/)
+  assert.match(csvContent, /'\+1\+1 leading plus payload/)
+  assert.match(csvContent, /'-2\+3 leading minus payload/)
+  assert.match(csvContent, /'@SUM\(1\+1\) leading at payload/)
+  assert.match(csvContent, /'\t=1\+1 leading tab payload/)
+  assert.match(csvContent, /"'\r=1\+1 leading CR payload"/)
   assert.equal(validateFinancialReportContent('csv', 'corrupted,file,without,metadata', expected).ok, false)
+})
 
-  // Storage path traversal & cross-owner paths are rejected; tampered download bytes trigger CHECKSUM_MISMATCH
-  const goodChecksum = await sha256Hex(csvContent)
-  let returnTamperedBytes = false
+// =============================================================================
+// 10. Financial Planning storeAndDownloadReport: Verified Private Blob Download (CSV & JSON)
+// =============================================================================
+test('storeAndDownloadReport returns SHA-256 verified Blob for CSV and JSON without signed URL generation and rejects tampering, path traversal, and auth/storage errors', async () => {
+  const {
+    AdapterError,
+    buildFinancialReportDocument,
+    createFinancialPlanningAdapter,
+    serializeFinancialReportCsv,
+    serializeFinancialReportJson,
+    sha256Hex,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const rev = makeMockRevision()
+  const doc = buildFinancialReportDocument(rev, [], [])
+  const csvContent = serializeFinancialReportCsv(doc)
+  const jsonContent = serializeFinancialReportJson(doc)
+  const csvChecksum = await sha256Hex(csvContent)
+  const jsonChecksum = await sha256Hex(jsonContent)
+
+  let authMode = 'ok'
+  let downloadMode = 'ok'
+  let signedUrlCalls = 0
   const storedObjects = new Map()
 
   const storageClient = {
     auth: {
-      getUser: async () => ({
-        data: { user: { id: rev.owner_id } },
-        error: null,
-      }),
+      getUser: async () => {
+        if (authMode === 'unauthorized') {
+          return { data: { user: null }, error: { message: 'JWT expired' } }
+        }
+        return { data: { user: { id: rev.owner_id } }, error: null }
+      },
     },
     storage: {
       from: () => ({
@@ -494,14 +1373,24 @@ test('report serialization escapes CSV formulas, validates provenance/checksum, 
           return { data: { path: objectPath }, error: null }
         },
         download: async (objectPath) => {
-          const raw = returnTamperedBytes
-            ? new TextEncoder().encode('tampered bytes')
-            : storedObjects.get(objectPath)
+          if (downloadMode === 'tampered') {
+            return { data: new Blob([new TextEncoder().encode('tampered bytes')]), error: null }
+          }
+          if (downloadMode === 'empty') {
+            return { data: new Blob([]), error: null }
+          }
+          if (downloadMode === 'not_found') {
+            return { data: null, error: { statusCode: '404', message: 'Object not found' } }
+          }
+          if (downloadMode === 'forbidden') {
+            return { data: null, error: { statusCode: '403', message: 'new row violates row-level security policy' } }
+          }
+          const raw = storedObjects.get(objectPath)
           return { data: new Blob([raw]), error: null }
         },
-        createSignedUrl: async (objectPath, expiresIn) => {
-          assert.equal(expiresIn, 60)
-          return { data: { signedUrl: `https://storage.test/signed/${objectPath}?exp=60` }, error: null }
+        createSignedUrl: async () => {
+          signedUrlCalls += 1
+          throw new Error('storeAndDownloadReport must not request unnecessary signed URLs')
         },
       }),
     },
@@ -516,7 +1405,7 @@ test('report serialization escapes CSV formulas, validates provenance/checksum, 
 
   const adapter = createFinancialPlanningAdapter(storageClient)
 
-  // Cross-owner path blocked
+  // Cross-owner path blocked before storage upload
   await assert.rejects(
     () =>
       adapter.storeAndDownloadReport({
@@ -527,13 +1416,13 @@ test('report serialization escapes CSV formulas, validates provenance/checksum, 
         reportType: 'financial_csv',
         mimeType: 'text/csv',
         content: csvContent,
-        sha256Hex: goodChecksum,
+        sha256Hex: csvChecksum,
         idempotencyKey: 'rpt-cross-owner',
       }),
     (err) => err instanceof AdapterError && err.code === 'INVALID_STORAGE_PATH'
   )
 
-  // Traversal blocked
+  // Path traversal blocked before storage upload
   await assert.rejects(
     () =>
       adapter.storeAndDownloadReport({
@@ -544,28 +1433,52 @@ test('report serialization escapes CSV formulas, validates provenance/checksum, 
         reportType: 'financial_csv',
         mimeType: 'text/csv',
         content: csvContent,
-        sha256Hex: goodChecksum,
+        sha256Hex: csvChecksum,
         idempotencyKey: 'rpt-traversal',
       }),
     (err) => err instanceof AdapterError && err.code === 'INVALID_STORAGE_PATH'
   )
 
-  // Valid upload + verified download returns signed URL
-  const okStored = await adapter.storeAndDownloadReport({
+  // Valid CSV upload + verified authenticated download returns Blob directly (no signedUrl)
+  const okCsv = await adapter.storeAndDownloadReport({
     projectId: rev.project_id,
     scenarioId: rev.scenario_id,
     storagePath: `${rev.owner_id}/financial/${rev.scenario_id}/rev-1.csv`,
-    title: 'Reference report',
+    title: 'Reference CSV report',
     reportType: 'financial_csv',
     mimeType: 'text/csv',
     content: csvContent,
-    sha256Hex: goodChecksum,
-    idempotencyKey: 'rpt-valid-1',
+    sha256Hex: csvChecksum,
+    idempotencyKey: 'rpt-valid-csv-1',
   })
-  assert.match(okStored.signedUrl, /^https:\/\/storage\.test\/signed\//)
+  assert.equal(okCsv.blob instanceof Blob, true)
+  assert.equal(okCsv.mimeType, 'text/csv')
+  assert.equal(okCsv.sha256Hex, csvChecksum)
+  assert.equal(okCsv.byteSize, Buffer.byteLength(csvContent, 'utf8'))
+  assert.equal(await okCsv.blob.text(), csvContent)
+  assert.equal('signedUrl' in okCsv, false)
 
-  // Tampered downloaded object triggers CHECKSUM_MISMATCH
-  returnTamperedBytes = true
+  // Valid JSON upload + verified authenticated download returns JSON Blob directly (no signedUrl)
+  const okJson = await adapter.storeAndDownloadReport({
+    projectId: rev.project_id,
+    scenarioId: rev.scenario_id,
+    storagePath: `${rev.owner_id}/financial/${rev.scenario_id}/rev-1.json`,
+    title: 'Reference JSON report',
+    reportType: 'transparency_json',
+    mimeType: 'application/json',
+    content: jsonContent,
+    sha256Hex: jsonChecksum,
+    idempotencyKey: 'rpt-valid-json-1',
+  })
+  assert.equal(okJson.blob instanceof Blob, true)
+  assert.equal(okJson.mimeType, 'application/json')
+  assert.equal(okJson.sha256Hex, jsonChecksum)
+  assert.deepEqual(JSON.parse(await okJson.blob.text()).provenance.revision_id, rev.revision_id)
+  assert.equal('signedUrl' in okJson, false)
+  assert.equal(signedUrlCalls, 0)
+
+  // Tampered downloaded bytes trigger CHECKSUM_MISMATCH
+  downloadMode = 'tampered'
   await assert.rejects(
     () =>
       adapter.storeAndDownloadReport({
@@ -576,29 +1489,631 @@ test('report serialization escapes CSV formulas, validates provenance/checksum, 
         reportType: 'financial_csv',
         mimeType: 'text/csv',
         content: csvContent,
-        sha256Hex: goodChecksum,
+        sha256Hex: csvChecksum,
         idempotencyKey: 'rpt-tampered-2',
       }),
     (err) => err instanceof AdapterError && err.code === 'CHECKSUM_MISMATCH'
   )
+
+  // Empty downloaded blob triggers EMPTY_REPORT
+  downloadMode = 'empty'
+  await assert.rejects(
+    () =>
+      adapter.storeAndDownloadReport({
+        projectId: rev.project_id,
+        scenarioId: rev.scenario_id,
+        storagePath: `${rev.owner_id}/financial/${rev.scenario_id}/rev-3.csv`,
+        title: 'Empty download report',
+        reportType: 'financial_csv',
+        mimeType: 'text/csv',
+        content: csvContent,
+        sha256Hex: csvChecksum,
+        idempotencyKey: 'rpt-empty-3',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'EMPTY_REPORT'
+  )
+
+  // Missing object (404) triggers REPORT_NOT_FOUND
+  downloadMode = 'not_found'
+  await assert.rejects(
+    () =>
+      adapter.storeAndDownloadReport({
+        projectId: rev.project_id,
+        scenarioId: rev.scenario_id,
+        storagePath: `${rev.owner_id}/financial/${rev.scenario_id}/rev-4.csv`,
+        title: 'Missing download report',
+        reportType: 'financial_csv',
+        mimeType: 'text/csv',
+        content: csvContent,
+        sha256Hex: csvChecksum,
+        idempotencyKey: 'rpt-missing-4',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'REPORT_NOT_FOUND' && err.status === 404
+  )
+
+  // RLS forbidden (403) triggers FORBIDDEN
+  downloadMode = 'forbidden'
+  await assert.rejects(
+    () =>
+      adapter.storeAndDownloadReport({
+        projectId: rev.project_id,
+        scenarioId: rev.scenario_id,
+        storagePath: `${rev.owner_id}/financial/${rev.scenario_id}/rev-5.csv`,
+        title: 'Forbidden download report',
+        reportType: 'financial_csv',
+        mimeType: 'text/csv',
+        content: csvContent,
+        sha256Hex: csvChecksum,
+        idempotencyKey: 'rpt-forbidden-5',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'FORBIDDEN' && err.status === 403
+  )
+
+  // Unauthorized session rejected with UNAUTHORIZED (401)
+  downloadMode = 'ok'
+  authMode = 'unauthorized'
+  await assert.rejects(
+    () =>
+      adapter.storeAndDownloadReport({
+        projectId: rev.project_id,
+        scenarioId: rev.scenario_id,
+        storagePath: `${rev.owner_id}/financial/${rev.scenario_id}/rev-6.csv`,
+        title: 'Unauthorized report',
+        reportType: 'financial_csv',
+        mimeType: 'text/csv',
+        content: csvContent,
+        sha256Hex: csvChecksum,
+        idempotencyKey: 'rpt-unauth-6',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'UNAUTHORIZED' && err.status === 401
+  )
+
+  assert.equal(signedUrlCalls, 0)
 })
 
-test('FinancialPlanningTab wiring preserves existing tabs and avoids unsafe globals', () => {
+// =============================================================================
+// 11. History & Reports planningWorkspace.downloadPrivateReport Regression Tests
+// =============================================================================
+test('planningWorkspace.downloadPrivateReport verifies SHA-256 Blobs, avoids signed URLs, and rejects cross-owner, traversal, missing, unauthorized, and offline errors', async () => {
+  const {
+    AdapterError,
+    createPlanningWorkspaceAdapter,
+    sha256Hex,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const ownerId = '11111111-1111-4111-8111-111111111111'
+  const jsonPayload = JSON.stringify({ provenance: { revision_id: 'rev-123' }, results: { npv: 4.13 } })
+  const jsonSha = await sha256Hex(jsonPayload)
+  const csvPayload = 'Section,Field,Value\nResult,NPV,4.13\n'
+  const csvSha = await sha256Hex(csvPayload)
+
+  let authMode = 'ok'
+  let storageBehavior = 'ok'
+  let signedUrlCalls = 0
+  const objects = new Map([
+    [`${ownerId}/financial/sc-1/rev-1.json`, jsonPayload],
+    [`${ownerId}/financial/sc-1/rev-1.csv`, csvPayload],
+  ])
+
+  const workspace = createPlanningWorkspaceAdapter({
+    auth: {
+      getUser: async () => {
+        if (authMode === 'unauthorized') {
+          return { data: { user: null }, error: { message: 'Session missing' } }
+        }
+        return { data: { user: { id: ownerId } }, error: null }
+      },
+    },
+    storage: {
+      from: (bucket) => {
+        assert.equal(bucket, 'reports')
+        return {
+          download: async (cleanPath) => {
+            if (storageBehavior === 'corrupted') {
+              return { data: new Blob(['corrupted payload']), error: null }
+            }
+            if (storageBehavior === 'missing') {
+              return { data: null, error: { status: 404, message: 'Object not found' } }
+            }
+            if (storageBehavior === 'session_expired_401') {
+              return { data: null, error: { status: 401, message: 'Session expired' } }
+            }
+            if (storageBehavior === 'forbidden_403') {
+              return { data: null, error: { status: 403, message: 'Access denied' } }
+            }
+            if (storageBehavior === 'network') {
+              return { data: null, error: new TypeError('Failed to fetch') }
+            }
+            const raw = objects.get(cleanPath)
+            if (!raw) return { data: null, error: { status: 404, message: 'Object not found' } }
+            return { data: new Blob([raw]), error: null }
+          },
+          createSignedUrl: async () => {
+            signedUrlCalls += 1
+            throw new Error('downloadPrivateReport must not generate signed URLs')
+          },
+        }
+      },
+    },
+  })
+
+  // Verified JSON private download
+  const verifiedJson = await workspace.downloadPrivateReport({
+    storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+    expectedSha256: jsonSha,
+    mimeType: 'application/json',
+  })
+  assert.equal(verifiedJson.mimeType, 'application/json')
+  assert.equal(verifiedJson.sha256Hex, jsonSha)
+  assert.deepEqual(JSON.parse(await verifiedJson.blob.text()), {
+    provenance: { revision_id: 'rev-123' },
+    results: { npv: 4.13 },
+  })
+
+  // Verified CSV private download
+  const verifiedCsv = await workspace.downloadPrivateReport({
+    storagePath: `${ownerId}/financial/sc-1/rev-1.csv`,
+    expectedSha256: csvSha,
+    mimeType: 'text/csv',
+  })
+  assert.equal(verifiedCsv.mimeType, 'text/csv')
+  assert.equal(await verifiedCsv.blob.text(), csvPayload)
+  assert.equal(signedUrlCalls, 0)
+
+  // Cross-owner rejection
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `22222222-2222-4222-8222-222222222222/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'INVALID_STORAGE_PATH'
+  )
+
+  // Path traversal rejection
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/../other-user/secret.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'INVALID_STORAGE_PATH'
+  )
+
+  // Corrupted file rejection
+  storageBehavior = 'corrupted'
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'CHECKSUM_MISMATCH'
+  )
+
+  // Missing file rejection (404)
+  storageBehavior = 'missing'
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'REPORT_NOT_FOUND' && err.status === 404
+  )
+
+  // 401 Session expired maps to UNAUTHORIZED (not DOWNLOAD_LINK_EXPIRED)
+  storageBehavior = 'session_expired_401'
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'UNAUTHORIZED' && err.status === 401
+  )
+
+  // 403 Access denied maps to FORBIDDEN
+  storageBehavior = 'forbidden_403'
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'FORBIDDEN' && err.status === 403
+  )
+
+  // Network error maps to NETWORK_ERROR
+  storageBehavior = 'network'
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'NETWORK_ERROR' && err.retryable === true
+  )
+
+  // Offline handling maps to OFFLINE
+  storageBehavior = 'ok'
+  await withOfflineNavigator(async () => {
+    await assert.rejects(
+      () =>
+        workspace.downloadPrivateReport({
+          storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+          expectedSha256: jsonSha,
+          mimeType: 'application/json',
+        }),
+      (err) => err instanceof AdapterError && err.code === 'OFFLINE' && err.kind === 'network'
+    )
+  })
+
+  // Unauthenticated user rejected with UNAUTHORIZED
+  authMode = 'unauthorized'
+  await assert.rejects(
+    () =>
+      workspace.downloadPrivateReport({
+        storagePath: `${ownerId}/financial/sc-1/rev-1.json`,
+        expectedSha256: jsonSha,
+        mimeType: 'application/json',
+      }),
+    (err) => err instanceof AdapterError && err.code === 'UNAUTHORIZED' && err.status === 401
+  )
+
+  assert.equal(signedUrlCalls, 0)
+})
+
+// =============================================================================
+// 12. Filename Sanitization, Duplicate-Click Guard & Object URL Lifecycle Cleanup
+// =============================================================================
+test('privateReportDownload sanitizes filenames, blocks duplicate clicks with failure release, and cleans up Object URLs', async () => {
+  const {
+    AdapterError,
+    sanitizeReportFilename,
+    createDownloadGuard,
+    triggerPrivateReportBlobDownload,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  // Safe filename sanitization
+  assert.equal(
+    sanitizeReportFilename('../../secret/../../Oncology Report: Q4*?.csv', 'text/csv'),
+    'Oncology-Report-Q4.csv'
+  )
+  assert.equal(
+    sanitizeReportFilename('phase-2-rev-1.csv', 'application/json'),
+    'phase-2-rev-1.json'
+  )
+  assert.equal(
+    sanitizeReportFilename('   \x00\x1f<>:"|?*   ', 'application/json'),
+    'nexacliniq-report.json'
+  )
+  const longSafe = sanitizeReportFilename(`${'a'.repeat(150)}.json`, 'application/json')
+  assert.ok(longSafe.endsWith('.json') && longSafe.length <= 101)
+
+  // Duplicate-click protection + guaranteed release after failure
+  const guard = createDownloadGuard()
+  assert.equal(guard.isActive(), false)
+  assert.equal(guard.acquire('rev-1:json'), true)
+  assert.equal(guard.acquire('rev-1:json'), false) // duplicate click blocked synchronously
+  assert.equal(guard.isActive('rev-1:json'), true)
+  try {
+    throw new Error('simulated failure')
+  } catch {
+    guard.release('rev-1:json')
+  }
+  assert.equal(guard.isActive(), false)
+  assert.equal(guard.acquire('rev-1:json'), true) // unlocked cleanly for retry
+  guard.release('rev-1:json')
+
+  // Object URL creation, anchor trigger, DOM cleanup, and URL revocation
+  const originalDocumentDesc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalCreateObjectURL = URL.createObjectURL
+  const originalRevokeObjectURL = URL.revokeObjectURL
+
+  const createdUrls = []
+  const revokedUrls = []
+  const clickedAnchors = []
+  let failClick = false
+
+  const mockBody = {
+    children: [],
+    appendChild(node) {
+      node.parentNode = mockBody
+      this.children.push(node)
+      return node
+    },
+    removeChild(node) {
+      this.children = this.children.filter((c) => c !== node)
+      node.parentNode = null
+      return node
+    },
+  }
+
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      body: mockBody,
+      createElement(tag) {
+        assert.equal(tag, 'a')
+        const el = {
+          href: '',
+          download: '',
+          rel: '',
+          style: {},
+          parentNode: null,
+          click() {
+            if (failClick) {
+              throw new Error('Blocked click https://proj.supabase.co/storage/v1/object/sign/reports/a.json?token=SECRET123')
+            }
+            clickedAnchors.push({ href: el.href, download: el.download, rel: el.rel })
+          },
+        }
+        return el
+      },
+    },
+  })
+
+  URL.createObjectURL = (blob) => {
+    const id = `blob:https://nexacliniq.local/${createdUrls.length + 1}`
+    createdUrls.push({ id, size: blob.size, type: blob.type })
+    return id
+  }
+  URL.revokeObjectURL = (url) => {
+    revokedUrls.push(url)
+  }
+
+  try {
+    // JSON Blob download uses blob: URL, sanitizes filename, removes anchor, and revokes URL
+    const jsonBlob = new Blob([JSON.stringify({ npv: 4.13 })], { type: 'application/json' })
+    const res = triggerPrivateReportBlobDownload({
+      blob: jsonBlob,
+      filename: '../My Report?.json',
+      mimeType: 'application/json',
+      revokeDelayMs: 0,
+    })
+    assert.equal(res.filename, 'My-Report.json')
+    assert.equal(res.mimeType, 'application/json')
+    assert.equal(res.byteSize, jsonBlob.size)
+    assert.equal(clickedAnchors.length, 1)
+    assert.match(clickedAnchors[0].href, /^blob:https:\/\/nexacliniq\.local\//)
+    assert.equal(clickedAnchors[0].download, 'My-Report.json')
+    assert.equal(mockBody.children.length, 0)
+    assert.deepEqual(revokedUrls, [clickedAnchors[0].href])
+
+    // Delayed revocation cleans up safely after delay
+    const csvBlob = new Blob(['Section,Field,Value\nResult,NPV,0\n'], { type: 'text/csv' })
+    triggerPrivateReportBlobDownload({
+      blob: csvBlob,
+      filename: 'zero-check.csv',
+      mimeType: 'text/csv',
+      revokeDelayMs: 15,
+    })
+    assert.equal(revokedUrls.length, 1)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(revokedUrls.length, 2)
+
+    // Failure during click immediately revokes object URL, removes anchor, redacts error, and throws
+    failClick = true
+    assert.throws(
+      () =>
+        triggerPrivateReportBlobDownload({
+          blob: jsonBlob,
+          filename: 'fail-check.json',
+          mimeType: 'application/json',
+        }),
+      (err) =>
+        err instanceof AdapterError &&
+        err.code === 'DOWNLOAD_TRIGGER_FAILED' &&
+        !err.message.includes('SECRET123') &&
+        !err.message.includes('/storage/v1/object/sign/')
+    )
+    assert.equal(mockBody.children.length, 0)
+    assert.equal(revokedUrls.length, 3)
+
+    // Empty blob rejected before creating any object URL
+    const countBeforeEmpty = createdUrls.length
+    assert.throws(
+      () =>
+        triggerPrivateReportBlobDownload({
+          blob: new Blob([]),
+          filename: 'empty.json',
+          mimeType: 'application/json',
+        }),
+      (err) => err instanceof AdapterError && err.code === 'EMPTY_REPORT'
+    )
+    assert.equal(createdUrls.length, countBeforeEmpty)
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL
+    URL.revokeObjectURL = originalRevokeObjectURL
+    if (originalDocumentDesc) {
+      Object.defineProperty(globalThis, 'document', originalDocumentDesc)
+    } else {
+      delete globalThis.document
+    }
+  }
+})
+
+// =============================================================================
+// 13. Signed URL & Token Redaction + fetchPrivateReportBlobFromSignedUrl Error Handling
+// =============================================================================
+test('redactSignedUrls strips signed links and tokens, and fetchPrivateReportBlobFromSignedUrl handles expired links, auth, checksum, and network failures safely', async () => {
+  const {
+    AdapterError,
+    redactSignedUrls,
+    fetchPrivateReportBlobFromSignedUrl,
+    sha256Hex,
+  } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const secretSignedUrl =
+    'https://demo.supabase.co/storage/v1/object/sign/reports/1111/rev-1.json?token=eyJhbGciOiJIUzI1NiJ9.SECRET_PAYLOAD'
+  const redacted = redactSignedUrls(
+    `Failed fetching ${secretSignedUrl} with apikey=sb_secret_123 and Authorization: Bearer tok_live_999`
+  )
+  assert.doesNotMatch(redacted, /SECRET_PAYLOAD|sb_secret_123|tok_live_999|\/storage\/v1\/object\/sign\//)
+  assert.match(redacted, /\[redacted-private-storage-url\]/)
+
+  const validBody = JSON.stringify({ npv: 10 })
+  const validSha = await sha256Hex(validBody)
+
+  // Valid signed URL fetch returns verified Blob using credentials: 'omit' and cache: 'no-store'
+  let capturedInit = null
+  const okRes = await fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+    expectedSha256: validSha,
+    mimeType: 'application/json',
+    fetchImpl: async (_url, init) => {
+      capturedInit = init
+      return new Response(validBody, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+  assert.equal(capturedInit.credentials, 'omit')
+  assert.equal(capturedInit.cache, 'no-store')
+  assert.equal(okRes.sha256Hex, validSha)
+  assert.equal(await okRes.blob.text(), validBody)
+
+  // Expired signed URL (400 with exp/expired body and 410 Gone) maps to DOWNLOAD_LINK_EXPIRED without leaking URL
+  for (const expiredResp of [
+    new Response('{"error":"Signature has expired"}', { status: 400 }),
+    new Response('Link gone', { status: 410 }),
+  ]) {
+    await assert.rejects(
+      () =>
+        fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+          expectedSha256: validSha,
+          fetchImpl: async () => expiredResp,
+        }),
+      (err) =>
+        err instanceof AdapterError &&
+        err.code === 'DOWNLOAD_LINK_EXPIRED' &&
+        err.retryable === true &&
+        !err.message.includes('SECRET_PAYLOAD')
+    )
+  }
+
+  // Unauthorized (401), Forbidden (403), Missing (404)
+  await assert.rejects(
+    () =>
+      fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+        fetchImpl: async () => new Response('Unauthorized', { status: 401 }),
+      }),
+    (err) => err instanceof AdapterError && err.code === 'UNAUTHORIZED' && err.status === 401
+  )
+  await assert.rejects(
+    () =>
+      fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+        fetchImpl: async () => new Response('Forbidden', { status: 403 }),
+      }),
+    (err) => err instanceof AdapterError && err.code === 'FORBIDDEN' && err.status === 403
+  )
+  await assert.rejects(
+    () =>
+      fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+        fetchImpl: async () => new Response('Not Found', { status: 404 }),
+      }),
+    (err) => err instanceof AdapterError && err.code === 'REPORT_NOT_FOUND' && err.status === 404
+  )
+
+  // Checksum mismatch on fetched bytes
+  await assert.rejects(
+    () =>
+      fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+        expectedSha256: validSha,
+        fetchImpl: async () => new Response('{"npv":999}', { status: 200 }),
+      }),
+    (err) => err instanceof AdapterError && err.code === 'CHECKSUM_MISMATCH'
+  )
+
+  // Network error redacts signed URL completely
+  await assert.rejects(
+    () =>
+      fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+        fetchImpl: async () => {
+          throw new TypeError(`Failed to fetch ${secretSignedUrl}`)
+        },
+      }),
+    (err) =>
+      err instanceof AdapterError &&
+      err.code === 'NETWORK_ERROR' &&
+      !err.message.includes('SECRET_PAYLOAD') &&
+      !err.message.includes('/storage/v1/object/sign/')
+  )
+
+  // Offline rejects immediately without invoking fetch
+  let fetchCalledOffline = false
+  await withOfflineNavigator(async () => {
+    await assert.rejects(
+      () =>
+        fetchPrivateReportBlobFromSignedUrl(secretSignedUrl, {
+          fetchImpl: async () => {
+            fetchCalledOffline = true
+            return new Response(validBody, { status: 200 })
+          },
+        }),
+      (err) => err instanceof AdapterError && err.code === 'OFFLINE'
+    )
+  })
+  assert.equal(fetchCalledOffline, false)
+})
+
+// =============================================================================
+// 14. FinancialPlanningTab & HistoryTab Wiring Integration
+// =============================================================================
+test('FinancialPlanningTab and HistoryTab use verified Blob downloads, guard duplicate clicks, preserve existing tabs, and never navigate to signed URLs', () => {
   const tabTsx = read('frontend/src/pages/FinancialPlanningTab.tsx')
+  const historyTsx = read('frontend/src/pages/HistoryTab.tsx')
   const sidebar = read('frontend/src/components/Sidebar.tsx')
   const dashboard = read('frontend/src/AppDashboard.tsx')
   const types = read('frontend/src/types/index.ts')
 
+  // Existing tab preservation
   assert.match(types, /'financial-planning'/)
   assert.match(sidebar, /key:\s*'financial-planning'/)
   assert.match(sidebar, /key:\s*'financial',\s*label:\s*'Budget(?:\s*\(Ref\))?'/)
   assert.match(sidebar, /key:\s*'financial-detail',\s*label:\s*'Financial detail(?:\s*\(Ref\))?'/)
   assert.match(dashboard, /case 'financial-planning':/)
 
+  // FinancialPlanningTab safety, idempotency, and private Blob download integration
   assert.doesNotMatch(tabTsx, /window\.alert|window\.open/)
   assert.doesNotMatch(tabTsx, /FALLBACK_DATA|mockData/i)
+  assert.doesNotMatch(tabTsx, /triggerSignedDownload/)
+  assert.doesNotMatch(tabTsx, /\.href\s*=\s*.*signedUrl/i)
   assert.match(tabTsx, /inFlightRef/)
+  assert.match(tabTsx, /openRequestSeqRef/)
   assert.match(tabTsx, /pendingIdempotencyKey/)
   assert.match(tabTsx, /CONCURRENT_EDIT/)
   assert.match(tabTsx, /validateFinancialReportContent/)
+  assert.match(tabTsx, /downloadGuardRef/)
+  assert.match(tabTsx, /sanitizeReportFilename/)
+  assert.match(tabTsx, /triggerPrivateReportBlobDownload/)
+  assert.match(tabTsx, /redactSignedUrls/)
+
+  // Success message is set strictly AFTER triggerPrivateReportBlobDownload completes
+  const triggerIdx = tabTsx.indexOf('triggerPrivateReportBlobDownload(')
+  const successIdx = tabTsx.indexOf("kind: 'success'", triggerIdx)
+  assert.ok(triggerIdx > 0 && successIdx > triggerIdx, 'FinancialPlanningTab must report success only after Blob download trigger')
+
+  // HistoryTab private Blob download integration (no direct signed URL navigation)
+  assert.doesNotMatch(historyTsx, /window\.alert|window\.open/)
+  assert.doesNotMatch(historyTsx, /getReportSignedUrl/)
+  assert.doesNotMatch(historyTsx, /\.href\s*=\s*.*signedUrl/i)
+  assert.match(historyTsx, /downloadPrivateReport/)
+  assert.match(historyTsx, /triggerPrivateReportBlobDownload/)
+  assert.match(historyTsx, /downloadGuardRef/)
+  assert.match(historyTsx, /sanitizeReportFilename/)
+  assert.match(historyTsx, /redactSignedUrls/)
+  assert.match(historyTsx, /disabled=\{downloadingId !== null\}/)
+
+  const histTriggerIdx = historyTsx.indexOf('triggerPrivateReportBlobDownload(')
+  const histSuccessIdx = historyTsx.indexOf('setDownloadSuccess(', histTriggerIdx)
+  assert.ok(histTriggerIdx > 0 && histSuccessIdx > histTriggerIdx, 'HistoryTab must report success only after Blob download trigger')
 })

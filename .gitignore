@@ -14,3 +14,13 @@ logs/
 *.key
 *service-account*.json
 *service_account*.json
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+playwright/.auth/
+tests/e2e/.auth/
+*.log
+*.db
+*.sqlite
+*.sqlite3

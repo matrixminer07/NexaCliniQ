@@ -57,6 +57,9 @@ test('Workspace planning and records tabs use Supabase adapters instead of Expre
   const historySrc = read('frontend/src/pages/HistoryTab.tsx')
   assert.match(historySrc, /listRevisions/)
   assert.match(historySrc, /listMyReports/)
+  assert.match(historySrc, /downloadPrivateReport/)
+  assert.match(historySrc, /triggerPrivateReportBlobDownload/)
+  assert.doesNotMatch(historySrc, /getReportSignedUrl/)
   assert.doesNotMatch(historySrc, /api\.history\(/)
 
   const scenariosSrc = read('frontend/src/pages/ScenariosTab.tsx')
@@ -68,6 +71,47 @@ test('Workspace planning and records tabs use Supabase adapters instead of Expre
   const financialTabSrc = read('frontend/src/pages/FinancialPlanningTab.tsx')
   assert.match(financialTabSrc, /archiveProject/)
   assert.match(financialTabSrc, /pendingOpenScenarioId/)
+  assert.match(financialTabSrc, /triggerPrivateReportBlobDownload/)
+  assert.doesNotMatch(financialTabSrc, /triggerSignedDownload/)
+})
+
+test('Private report downloads use verified Blobs and same-origin Object URLs across Financial Planning and History', () => {
+  const utilitySrc = read('frontend/src/adapters/privateReportDownload.ts')
+  const financialAdapterSrc = read('frontend/src/adapters/financialPlanning.ts')
+  const workspaceAdapterSrc = read('frontend/src/adapters/planningWorkspace.ts')
+  const financialTabSrc = read('frontend/src/pages/FinancialPlanningTab.tsx')
+  const historyTabSrc = read('frontend/src/pages/HistoryTab.tsx')
+
+  assert.match(utilitySrc, /URL\.createObjectURL/)
+  assert.match(utilitySrc, /URL\.revokeObjectURL/)
+  assert.match(utilitySrc, /export function redactSignedUrls/)
+  assert.match(utilitySrc, /export function sanitizeReportFilename/)
+  assert.match(utilitySrc, /export function createDownloadGuard/)
+  assert.match(utilitySrc, /export async function verifyPrivateReportBlob/)
+  assert.match(utilitySrc, /export function triggerPrivateReportBlobDownload/)
+
+  // storeAndDownloadReport reuses verified Blob directly without calling createSignedUrl
+  const storeStart = financialAdapterSrc.indexOf('async storeAndDownloadReport(')
+  assert.ok(storeStart > 0)
+  const storeBody = financialAdapterSrc.slice(storeStart)
+  assert.match(storeBody, /verifyPrivateReportBlob/)
+  assert.match(storeBody, /blob:\s*verified\.blob/)
+  assert.doesNotMatch(storeBody, /createSignedUrl/)
+
+  // planningWorkspace exposes owner-scoped downloadPrivateReport with SHA-256 verification
+  assert.match(workspaceAdapterSrc, /async downloadPrivateReport\(/)
+  assert.match(workspaceAdapterSrc, /verifyPrivateReportBlob/)
+
+  // Neither tab binds a signed URL directly to an anchor href or logs signed URLs
+  for (const [label, src] of [
+    ['FinancialPlanningTab.tsx', financialTabSrc],
+    ['HistoryTab.tsx', historyTabSrc],
+  ]) {
+    assert.match(src, /downloadGuardRef/, `${label} must guard duplicate downloads`)
+    assert.match(src, /triggerPrivateReportBlobDownload/, `${label} must download via Blob Object URL`)
+    assert.match(src, /redactSignedUrls/, `${label} must redact signed URLs in errors`)
+    assert.doesNotMatch(src, /\.href\s*=\s*.*signedUrl/i, `${label} must never assign signedUrl to anchor href`)
+  }
 })
 
 test('CSV export neutralizes formula injection prefixes', () => {

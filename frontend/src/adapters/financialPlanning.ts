@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/supabase'
 import { AdapterError, createMissingConfigError } from './errors'
+import { mapPrivateReportDownloadError, verifyPrivateReportBlob } from './privateReportDownload'
 
 export const SUPPORTED_CURRENCIES = [
   { code: 'USD', label: 'USD ($)', decimals: 2 },
@@ -690,7 +691,13 @@ export function createFinancialPlanningAdapter(client: SupabaseClient<Database> 
       content: string
       sha256Hex: string
       idempotencyKey: string
-    }): Promise<{ storagePath: string; signedUrl: string; byteSize: number }> {
+    }): Promise<{
+      storagePath: string
+      byteSize: number
+      sha256Hex: string
+      mimeType: string
+      blob: Blob
+    }> {
       const sb = assertClient(client, 'store financial report')
       const userId = await requireVerifiedSessionUserId(sb)
 
@@ -720,7 +727,7 @@ export function createFinancialPlanningAdapter(client: SupabaseClient<Database> 
           upsert: false,
         })
       if (uploadRes.error) {
-        throw mapSupabaseDbError(uploadRes.error, 'Failed to upload report to private storage.')
+        throw mapPrivateReportDownloadError(uploadRes.error, 'Failed to upload report to private storage.')
       }
 
       const metaRes = await sb
@@ -745,33 +752,27 @@ export function createFinancialPlanningAdapter(client: SupabaseClient<Database> 
         throw mapSupabaseDbError(metaRes.error, 'Report uploaded but failed to persist report metadata.')
       }
 
-      // Download back via authenticated owner-scoped RLS to verify stored object integrity
+      // Download back via authenticated owner-scoped RLS, verify SHA-256 integrity,
+      // and reuse the verified Blob directly for local object-URL download without exposing signed URLs.
       const downloadRes = await sb.storage.from('reports').download(normalizedPath)
       if (downloadRes.error || !downloadRes.data) {
-        throw mapSupabaseDbError(downloadRes.error ?? new Error('Download verification failed'), 'Failed to verify stored report access.')
-      }
-      const downloadedBuf = await downloadRes.data.arrayBuffer()
-      const digestBuf = await crypto.subtle.digest('SHA-256', downloadedBuf)
-      const actualSha = Array.from(new Uint8Array(digestBuf))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
-      if (actualSha !== params.sha256Hex) {
-        throw new AdapterError({
-          kind: 'validation',
-          code: 'CHECKSUM_MISMATCH',
-          message: 'Downloaded report checksum did not match the saved checksum.',
-        })
+        throw mapPrivateReportDownloadError(
+          downloadRes.error ?? new Error('Download verification failed'),
+          'Failed to verify stored report access.'
+        )
       }
 
-      const signedRes = await sb.storage.from('reports').createSignedUrl(normalizedPath, 60)
-      if (signedRes.error || !signedRes.data?.signedUrl) {
-        throw mapSupabaseDbError(signedRes.error ?? new Error('Signed URL unavailable'), 'Report saved, but could not issue short-lived download link.')
-      }
+      const verified = await verifyPrivateReportBlob(downloadRes.data, {
+        expectedSha256: params.sha256Hex,
+        mimeType: params.mimeType,
+      })
 
       return {
         storagePath: normalizedPath,
-        signedUrl: signedRes.data.signedUrl,
-        byteSize: bytes.byteLength,
+        byteSize: verified.byteSize,
+        sha256Hex: verified.sha256Hex,
+        mimeType: verified.mimeType,
+        blob: verified.blob,
       }
     },
   }

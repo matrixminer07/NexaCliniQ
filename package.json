@@ -19,6 +19,12 @@
     "test:financial": "node --test tests/financial-planning.test.mjs",
     "test:landing": "node --test tests/landing-intro.test.mjs",
     "test:wiring": "node --test tests/feature-wiring.test.mjs",
+    "test:e2e": "playwright test --project=chromium-desktop --project=chromium-mobile",
+    "test:e2e:live": "PLAYWRIGHT_MODE=live playwright test --project=live-chromium",
+    "test:e2e:report": "playwright show-report playwright-report",
     "test": "npm run test:adapters && npm run test:supabase && npm run test:auth && npm run test:financial && npm run test:landing && npm run test:wiring"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }
