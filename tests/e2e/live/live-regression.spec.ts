@@ -212,7 +212,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
     let primaryError: unknown = null
     try {
       // Capture baseline counts so we can verify no pre-existing records are touched
-      await openSidebarTab(page, 'Risk register')
+      await openSidebarTab(page, 'Risk Register')
       await waitForRiskRegisterLoaded(page)
       const baselineRiskCount = await page.locator('div.rounded-r-xl').count()
 
@@ -231,7 +231,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
 
       await page.reload({ waitUntil: 'domcontentloaded' })
       await assertWorkspaceLoaded(page, approvedOrigin)
-      await openSidebarTab(page, 'Risk register')
+      await openSidebarTab(page, 'Risk Register')
       await waitForRiskRegisterLoaded(page)
       await expect(riskCardLocator(page, riskTitle)).toHaveCount(1)
       await expect(riskCardLocator(page, riskTitle)).toContainText(/Score 20\/25 \(P4×I5\)/)
@@ -247,7 +247,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
 
       await page.reload({ waitUntil: 'domcontentloaded' })
       await assertWorkspaceLoaded(page, approvedOrigin)
-      await openSidebarTab(page, 'Risk register')
+      await openSidebarTab(page, 'Risk Register')
       await waitForRiskRegisterLoaded(page)
       await expect(riskCardLocator(page, riskTitle)).toHaveCount(1)
       await expect(riskCardLocator(page, riskTitle)).toContainText(/Score 12\/25 \(P4×I3\) · Mitigating/)
@@ -267,7 +267,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
       const milestoneRowBeforeReload = milestoneRowLocator(page, milestoneTitle)
       await expect(milestoneRowBeforeReload).toHaveCount(1)
       await expect(milestoneRowBeforeReload).toContainText('Y2 Q3')
-      await expect(milestoneRowBeforeReload).toContainText('Status: Planned · Budget: $14.5M')
+      await expect(milestoneRowBeforeReload).toContainText('Status: Planned · Budget: $14.5M USD')
 
       await page.reload({ waitUntil: 'domcontentloaded' })
       await assertWorkspaceLoaded(page, approvedOrigin)
@@ -275,7 +275,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
       await waitForRoadmapLoaded(page)
       await expect(milestoneRowLocator(page, milestoneTitle)).toHaveCount(1)
       await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Y2 Q3')
-      await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Status: Planned · Budget: $14.5M')
+      await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Status: Planned · Budget: $14.5M USD')
 
       await editTrackedMilestone(page, {
         title: milestoneTitle,
@@ -284,7 +284,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
         status: 'Completed',
       })
       await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Y2 Q4')
-      await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Status: Completed · Budget: $14.5M')
+      await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Status: Completed · Budget: $14.5M USD')
 
       await page.reload({ waitUntil: 'domcontentloaded' })
       await assertWorkspaceLoaded(page, approvedOrigin)
@@ -292,7 +292,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
       await waitForRoadmapLoaded(page)
       await expect(milestoneRowLocator(page, milestoneTitle)).toHaveCount(1)
       await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Y2 Q4')
-      await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Status: Completed · Budget: $14.5M')
+      await expect(milestoneRowLocator(page, milestoneTitle)).toContainText('Status: Completed · Budget: $14.5M USD')
       await expect(
         page.locator('div.border-b').filter({ has: page.getByRole('button', { name: 'Delete', exact: true }) })
       ).toHaveCount(baselineMilestoneCount + 1)
@@ -449,7 +449,6 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
 
     await liveSignIn(page, TEST_EMAIL, TEST_PASSWORD)
     await verifySignedInResearcherRole(page, TEST_EMAIL, approvedOrigin)
-    const dashboardUrl = page.url()
 
     let primaryError: unknown = null
     try {
@@ -540,6 +539,9 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
       await case1V2Card.getByRole('button', { name: 'Open', exact: true }).click()
 
       await waitForFinancialPlanningLoaded(page)
+      const financialPlanningUrl = page.url()
+      expect(new URL(financialPlanningUrl).pathname).toBe('/app')
+      expect(new URL(financialPlanningUrl).searchParams.get('tab')).toBe('financial-planning')
       await expect(page.getByLabel('Scenario name')).toHaveValue(case1V1.scenarioName, { timeout: 15_000 })
       await expect(page.locator('#fp-cf-0')).toHaveValue('121')
       await assertDedicatedProjectSelected(page, project)
@@ -564,7 +566,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: financialPlanningUrl,
       })
 
       const fpCsv = await verifyPrivateReportDownload({
@@ -581,12 +583,15 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: financialPlanningUrl,
       })
 
       // 6. Download the exact same v2 CSV and JSON files from History & Reports and verify full SHA-256 byte parity
       await openSidebarTab(page, 'History & Reports')
       await waitForHistoryLoaded(page)
+      const historyUrl = page.url()
+      expect(new URL(historyUrl).pathname).toBe('/app')
+      expect(new URL(historyUrl).searchParams.get('tab')).toBe('history')
       await page.getByPlaceholder('Filter by scenario, project, or report').fill(scope.tag)
 
       const expectedReportTitle = `${case1V1.scenarioName} (Rev 2)`
@@ -609,7 +614,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: historyUrl,
       })
 
       const historyCsv = await verifyPrivateReportDownload({
@@ -626,7 +631,7 @@ test.describe('MODE B (Opt-In Live) — Real Supabase End-to-End Verification', 
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: historyUrl,
       })
 
       // Full 64-char SHA-256 and byte-length equality between Financial Planning export and History download

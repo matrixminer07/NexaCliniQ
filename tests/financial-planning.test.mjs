@@ -2117,3 +2117,437 @@ test('FinancialPlanningTab and HistoryTab use verified Blob downloads, guard dup
   const histSuccessIdx = historyTsx.indexOf('setDownloadSuccess(', histTriggerIdx)
   assert.ok(histTriggerIdx > 0 && histSuccessIdx > histTriggerIdx, 'HistoryTab must report success only after Blob download trigger')
 })
+
+// =============================================================================
+// 15. Phase 6C: Revision Comparison Deltas, Missing Years, Zero Base & Mismatches
+// =============================================================================
+test('revisionCompare computes exact $110 vs $121 deltas, reverses signs on baseline swap, avoids missing-year-as-zero, avoids % from zero, and blocks mixed currency/method deltas', async () => {
+  const {
+    compareRevisionsAgainstBaseline,
+    formatSignedCurrencyDelta,
+    formatPercentagePointDelta,
+  } = await bundleTsModule('frontend/src/lib/revisionCompare.ts')
+
+  const rev110 = makeMockRevision({
+    revision_id: '50000000-0000-4000-8000-000000000001',
+    scenario_name: 'Base 110',
+    revision_number: 1,
+    npv: 0,
+    inputs: {
+      domain: 'financial_planning',
+      method: 'simple_annual_npv',
+      method_version: '1.0.0',
+      currency: 'USD',
+      initial_outlay: 100,
+      annual_cash_flows: [110],
+      discount_rate_pct: 10,
+    },
+    outputs: {
+      ...makeMockRevision().outputs,
+      npv: 0,
+      npv_exact: '0',
+      pv_inflows_total: 100,
+      horizon_years: 1,
+    },
+  })
+
+  const rev121 = makeMockRevision({
+    revision_id: '50000000-0000-4000-8000-000000000002',
+    scenario_name: 'Upside 121',
+    revision_number: 2,
+    npv: 10,
+    inputs: {
+      domain: 'financial_planning',
+      method: 'simple_annual_npv',
+      method_version: '1.0.0',
+      currency: 'USD',
+      initial_outlay: 100,
+      annual_cash_flows: [121],
+      discount_rate_pct: 10,
+    },
+    outputs: {
+      ...makeMockRevision().outputs,
+      npv: 10,
+      npv_exact: '10',
+      pv_inflows_total: 110,
+      horizon_years: 1,
+    },
+  })
+
+  // Baseline = $110 -> Upside = $121
+  const fwd = compareRevisionsAgainstBaseline([rev110, rev121], rev110.revision_id)
+  assert.equal(fwd.canComputeDeltas, true)
+  assert.equal(fwd.baselineRevisionId, rev110.revision_id)
+  const fwdTarget = fwd.items[1]
+  assert.equal(fwdTarget.annualCashFlowDeltasByYear[1], 11)
+  assert.equal(fwdTarget.npvDelta, 10)
+  assert.equal(formatSignedCurrencyDelta(fwdTarget.annualCashFlowDeltasByYear[1], 'USD'), '+$11.00')
+  assert.equal(formatSignedCurrencyDelta(fwdTarget.npvDelta, 'USD'), '+$10.00')
+  assert.equal(fwdTarget.discountRatePpDelta, 0)
+  assert.equal(formatPercentagePointDelta(0), '0.00 pp')
+  // Zero NPV baseline must NEVER yield Infinity/NaN or percentage change from zero
+  assert.equal(fwdTarget.npvPctChange, null)
+
+  // Reverse baseline -> Baseline = $121 -> Target = $110
+  const rev = compareRevisionsAgainstBaseline([rev110, rev121], rev121.revision_id)
+  assert.equal(rev.baselineRevisionId, rev121.revision_id)
+  const revTarget = rev.items[0]
+  assert.equal(revTarget.annualCashFlowDeltasByYear[1], -11)
+  assert.equal(revTarget.npvDelta, -10)
+  assert.equal(formatSignedCurrencyDelta(revTarget.annualCashFlowDeltasByYear[1], 'USD'), '-$11.00')
+  assert.equal(formatSignedCurrencyDelta(revTarget.npvDelta, 'USD'), '-$10.00')
+  assert.equal(revTarget.npvPctChange, -100)
+
+  // Discount rate delta reported in percentage points
+  const revRate12 = makeMockRevision({
+    revision_id: '50000000-0000-4000-8000-000000000003',
+    scenario_name: 'Higher rate + 2 years',
+    inputs: {
+      domain: 'financial_planning',
+      method: 'simple_annual_npv',
+      method_version: '1.0.0',
+      currency: 'USD',
+      initial_outlay: 100,
+      annual_cash_flows: [110, 50],
+      discount_rate_pct: 12.5,
+    },
+    outputs: {
+      ...makeMockRevision().outputs,
+      horizon_years: 2,
+      npv: 37.75,
+    },
+  })
+  const multiYear = compareRevisionsAgainstBaseline([rev110, revRate12], rev110.revision_id)
+  assert.equal(multiYear.maxHorizon, 2)
+  // Year 2 on rev110 is MISSING (null), never coerced to 0
+  assert.equal(multiYear.items[0].annualCashFlowsByYear[2], null)
+  assert.equal(multiYear.items[1].annualCashFlowsByYear[2], 50)
+  assert.equal(multiYear.items[1].annualCashFlowDeltasByYear[2], null)
+  assert.equal(formatPercentagePointDelta(multiYear.items[1].discountRatePpDelta), '+2.50 pp')
+
+  // Mismatched currency withholds combined deltas
+  const eurRev = makeMockRevision({
+    revision_id: '50000000-0000-4000-8000-000000000004',
+    currency: 'EUR',
+    inputs: { ...rev110.inputs, currency: 'EUR' },
+    outputs: { ...rev110.outputs, currency: 'EUR', npv: 5 },
+  })
+  const mixedCur = compareRevisionsAgainstBaseline([rev110, eurRev])
+  assert.equal(mixedCur.canComputeDeltas, false)
+  assert.equal(mixedCur.mismatchReason, 'mixed_currency')
+  assert.equal(mixedCur.items[1].npvDelta, null)
+  assert.equal(mixedCur.items[1].annualCashFlowDeltasByYear[1], null)
+  assert.equal(mixedCur.items[1].discountRatePpDelta, null)
+
+  // Mismatched calculation method withholds combined deltas
+  const legacyRev = makeMockRevision({
+    revision_id: '50000000-0000-4000-8000-000000000005',
+    method: 'legacy_ramp_npv',
+    inputs: {
+      domain: 'financial_planning',
+      method: 'legacy_ramp_npv',
+      currency: 'USD',
+      capex: 100,
+      peak_revenue: 200,
+      success_probability: 0.5,
+      discount_rate_pct: 10,
+      years: 4,
+    },
+    outputs: { ...rev110.outputs, method: 'legacy_ramp_npv', horizon_years: 4, npv: 20 },
+  })
+  const mixedMethod = compareRevisionsAgainstBaseline([rev110, legacyRev])
+  assert.equal(mixedMethod.canComputeDeltas, false)
+  assert.equal(mixedMethod.mismatchReason, 'mixed_method')
+  assert.equal(mixedMethod.items[1].npvDelta, null)
+
+  // 0-decimal currency delta formatting (JPY)
+  assert.equal(formatSignedCurrencyDelta(1234.6, 'JPY'), '+¥1,235')
+  assert.equal(formatSignedCurrencyDelta(-500, 'JPY'), '-¥500')
+})
+
+// =============================================================================
+// 16. Phase 6C: Risk & Milestone updateRisk/updateMilestone preserve project_id when omitted
+// =============================================================================
+test('updateRisk and updateMilestone preserve existing project_id when omitted, reassign on UUID, and unassign only on explicit null', async () => {
+  const { createPlanningWorkspaceAdapter } = await bundleTsModule('frontend/src/adapters/index.ts')
+
+  const ownerId = '11111111-1111-4111-8111-111111111111'
+  const projA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const projB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const riskId = '11111111-7000-4000-8000-000000000001'
+  const milestoneId = '22222222-8000-4000-8000-000000000001'
+
+  const capturedPatches = []
+  let riskRow = {
+    id: riskId,
+    owner_id: ownerId,
+    project_id: projA,
+    title: 'Original risk',
+    category: 'Execution',
+    severity: 'medium',
+    probability: 3,
+    impact: 3,
+    score: 9,
+    status: 'Open',
+    description: '',
+    mitigation: '',
+    due_quarter: '2027 Q1',
+    created_at: '2026-12-23T10:00:00.000Z',
+    updated_at: '2026-12-23T10:00:00.000Z',
+  }
+  let milestoneRow = {
+    id: milestoneId,
+    owner_id: ownerId,
+    project_id: projA,
+    phase_name: 'Foundation',
+    phase_years: 'Y1',
+    phase_color: '#2563EB',
+    budget_musd: 1.5,
+    year: 1,
+    quarter: 'Q1',
+    title: 'Original milestone',
+    description: '',
+    kpi: '',
+    status: 'Planned',
+    created_at: '2026-12-23T10:00:00.000Z',
+    updated_at: '2026-12-23T10:00:00.000Z',
+  }
+
+  const mockClient = {
+    auth: {
+      getUser: async () => ({ data: { user: { id: ownerId } }, error: null }),
+    },
+    from: (table) => ({
+      update: (patch) => {
+        capturedPatches.push({ table, patch })
+        if (table === 'risk_register_items') {
+          riskRow = { ...riskRow, ...patch }
+        } else if (table === 'roadmap_milestones') {
+          milestoneRow = { ...milestoneRow, ...patch }
+        }
+        return {
+          eq: () => ({
+            select: () => ({
+              single: async () => ({
+                data: table === 'risk_register_items' ? riskRow : milestoneRow,
+                error: null,
+              }),
+            }),
+          }),
+        }
+      },
+    }),
+  }
+
+  const adapter = createPlanningWorkspaceAdapter(mockClient)
+
+  // 1) Unrelated risk edit omitting project_id MUST NOT send project_id: null
+  const editedRisk = await adapter.updateRisk(riskId, {
+    title: 'Updated title only',
+    category: 'Execution',
+    severity: 'medium',
+    probability: 3,
+    impact: 3,
+    status: 'Mitigating',
+    description: '',
+    mitigation: '',
+    due_quarter: '2027 Q1',
+  })
+  assert.equal('project_id' in capturedPatches[0].patch, false)
+  assert.equal(editedRisk.project_id, projA)
+
+  // 2) Explicit reassignment updates project_id to projB
+  const reassignedRisk = await adapter.updateRisk(riskId, {
+    project_id: projB,
+    title: 'Reassigned risk',
+    category: 'Execution',
+    severity: 'medium',
+    probability: 3,
+    impact: 3,
+    status: 'Mitigating',
+    description: '',
+    mitigation: '',
+    due_quarter: '2027 Q1',
+  })
+  assert.equal(capturedPatches[1].patch.project_id, projB)
+  assert.equal(reassignedRisk.project_id, projB)
+
+  // 3) Explicit null clears project_id
+  const clearedRisk = await adapter.updateRisk(riskId, {
+    project_id: null,
+    title: 'Unassigned risk',
+    category: 'Execution',
+    severity: 'medium',
+    probability: 3,
+    impact: 3,
+    status: 'Mitigating',
+    description: '',
+    mitigation: '',
+    due_quarter: '2027 Q1',
+  })
+  assert.equal(capturedPatches[2].patch.project_id, null)
+  assert.equal(clearedRisk.project_id, null)
+
+  // 4) Unrelated milestone edit omitting project_id preserves projA
+  const editedMilestone = await adapter.updateMilestone(milestoneId, {
+    phase_name: 'Foundation',
+    phase_years: 'Y1',
+    phase_color: '#2563EB',
+    budget_musd: 2.0,
+    year: 1,
+    quarter: 'Q2',
+    title: 'Updated milestone only',
+    description: '',
+    kpi: '',
+    status: 'In Progress',
+  })
+  assert.equal('project_id' in capturedPatches[3].patch, false)
+  assert.equal(editedMilestone.project_id, projA)
+
+  // 5) Explicit reassignment updates milestone project_id to projB
+  const reassignedMilestone = await adapter.updateMilestone(milestoneId, {
+    project_id: projB,
+    phase_name: 'Foundation',
+    phase_years: 'Y1',
+    phase_color: '#2563EB',
+    budget_musd: 2.0,
+    year: 1,
+    quarter: 'Q2',
+    title: 'Reassigned milestone',
+    description: '',
+    kpi: '',
+    status: 'In Progress',
+  })
+  assert.equal(capturedPatches[4].patch.project_id, projB)
+  assert.equal(reassignedMilestone.project_id, projB)
+})
+
+// =============================================================================
+// 17. Phase 6C: Active Scenarios View Pagination & Reports Pagination (No Fixed 100 Cap)
+// =============================================================================
+test('listActiveScenariosPage uses scenario_latest_revision_v with exact count & range, and listMyReportsPage paginates >100 reports deterministically', async () => {
+  const { createFinancialPlanningAdapter, createPlanningWorkspaceAdapter } = await bundleTsModule(
+    'frontend/src/adapters/index.ts'
+  )
+
+  const ownerId = '11111111-1111-4111-8111-111111111111'
+  const projId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const queriedTables = []
+  const orderCalls = []
+
+  const allReports = Array.from({ length: 105 }, (_, i) => ({
+    id: `dddddddd-4000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    project_id: projId,
+    scenario_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    title: `Report #${i + 1}`,
+    report_type: 'financial_csv',
+    storage_path: `${ownerId}/financial/sc/r-${i + 1}.csv`,
+    mime_type: 'text/csv',
+    byte_size: 128,
+    sha256_checksum: 'a'.repeat(64),
+    created_at: `2026-12-23T10:00:${String(i % 60).padStart(2, '0')}.000Z`,
+  }))
+
+  const scenarioViewRows = [
+    {
+      scenario_id: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000001',
+      owner_id: ownerId,
+      project_id: projId,
+      name: 'Scenario A (50 revisions)',
+      description: 'Recent active',
+      status: 'active',
+      current_revision_num: 50,
+      created_at: '2026-12-20T00:00:00.000Z',
+      updated_at: '2026-12-23T12:00:00.000Z',
+      archived_at: null,
+      latest_revision_id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000050',
+      latest_inputs: { initial_outlay: 100, annual_cash_flows: [110], discount_rate_pct: 10, currency: 'USD' },
+      latest_outputs: makeMockRevision().outputs,
+      latest_change_summary: 'Rev 50',
+      latest_revision_created_at: '2026-12-23T12:00:00.000Z',
+    },
+    {
+      scenario_id: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002',
+      owner_id: ownerId,
+      project_id: projId,
+      name: 'Scenario B (Older active)',
+      description: 'Must not be hidden behind 50 revisions',
+      status: 'active',
+      current_revision_num: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+      archived_at: null,
+      latest_revision_id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000051',
+      latest_inputs: { initial_outlay: 100, annual_cash_flows: [121], discount_rate_pct: 10, currency: 'USD' },
+      latest_outputs: { ...makeMockRevision().outputs, npv: 10, npv_exact: '10' },
+      latest_change_summary: 'Initial',
+      latest_revision_created_at: '2026-12-01T00:00:00.000Z',
+    },
+  ]
+
+  const mockClient = {
+    auth: {
+      getUser: async () => ({ data: { user: { id: ownerId } }, error: null }),
+    },
+    from: (table) => {
+      queriedTables.push(table)
+      const builder = {
+        select: () => builder,
+        eq: () => builder,
+        or: () => builder,
+        order: (col, opts) => {
+          orderCalls.push({ table, col, ascending: opts?.ascending })
+          return builder
+        },
+        range: async (from, to) => {
+          if (table === 'scenario_latest_revision_v') {
+            return {
+              data: scenarioViewRows.slice(from, to + 1),
+              error: null,
+              count: scenarioViewRows.length,
+            }
+          }
+          if (table === 'report_metadata') {
+            return {
+              data: allReports.slice(from, to + 1),
+              error: null,
+              count: allReports.length,
+            }
+          }
+          return { data: [], error: null, count: 0 }
+        },
+        then: (resolve, reject) => {
+          if (table === 'projects') {
+            return Promise.resolve({
+              data: [{ id: projId, name: 'Core Oncology' }],
+              error: null,
+            }).then(resolve, reject)
+          }
+          return Promise.resolve({ data: [], error: null }).then(resolve, reject)
+        },
+      }
+      return builder
+    },
+  }
+
+  const finAdapter = createFinancialPlanningAdapter(mockClient)
+  const scPage = await finAdapter.listActiveScenariosPage({ page: 1, pageSize: 20 })
+  assert.ok(queriedTables.includes('scenario_latest_revision_v'))
+  assert.equal(scPage.total, 2)
+  assert.equal(scPage.items.length, 2)
+  assert.equal(scPage.items[0].project_name, 'Core Oncology')
+  assert.equal(scPage.items[1].name, 'Scenario B (Older active)')
+  assert.equal(scPage.items[1].npv, 10)
+
+  const wsAdapter = createPlanningWorkspaceAdapter(mockClient)
+  const rptPage1 = await wsAdapter.listMyReportsPage({ page: 1, pageSize: 50 })
+  const rptPage3 = await wsAdapter.listMyReportsPage({ page: 3, pageSize: 50 })
+  assert.equal(rptPage1.total, 105)
+  assert.equal(rptPage1.items.length, 50)
+  assert.equal(rptPage3.total, 105)
+  assert.equal(rptPage3.items.length, 5)
+  assert.equal(rptPage3.items[4].title, 'Report #105')
+  // Deterministic tiebreaker on id for reports pagination
+  assert.ok(orderCalls.some((c) => c.table === 'report_metadata' && c.col === 'id'))
+})
+

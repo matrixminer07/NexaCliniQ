@@ -53,6 +53,8 @@ test('LandingPage preserves original cinematic intro animation, video asset, and
 
 test('LandingPage uses honest R&D financial planning copy and removes artificial marketing claims', () => {
   const landing = read('frontend/src/pages/LandingPage.tsx')
+  const demoComponent = read('frontend/src/components/landing/NpvInteractiveExample.tsx')
+  const demoHelper = read('frontend/src/utils/npvDemo.ts')
 
   // Required hero copy and actions
   assert.match(landing, /Plan your next/)
@@ -64,15 +66,22 @@ test('LandingPage uses honest R&D financial planning copy and removes artificial
   assert.match(landing, /Open workspace/)
   assert.match(landing, /See how it works/)
   assert.match(landing, /href="#how-it-works"/)
+  assert.match(landing, /href:\s*'#example'/)
   assert.match(landing, /aria-label="Scroll to how it works"/)
+  assert.match(landing, /<NpvInteractiveExample\s*\/>/)
 
-  // Worked USD example & creator credit
-  assert.match(landing, /Illustrative example · USD/)
-  assert.match(landing, /\$100\.00/)
-  assert.match(landing, /\$110\.00/)
-  assert.match(landing, /\$0\.00/)
-  assert.match(landing, /\$121\.00/)
-  assert.match(landing, /\$10\.00/)
+  // Interactive worked USD example & honest links + creator credit
+  assert.match(demoComponent, /id="example"/)
+  assert.match(demoComponent, /Illustrative example · USD/)
+  assert.match(demoComponent, /Illustrative example\. Changes stay on this page\./)
+  assert.match(demoComponent, /https:\/\/github\.com\/matrixminer07\/NexaCliniQ/)
+  assert.match(demoComponent, /View source/)
+  assert.match(demoComponent, /to="\/login"/)
+  assert.match(demoComponent, /Reset example/)
+  assert.match(demoHelper, /10_000n/) // $100.00 outlay
+  assert.match(demoHelper, /11_000n/) // $110.00 baseline inflow
+  assert.match(demoHelper, /12_100n/) // $121.00 default revised inflow
+  assert.match(demoHelper, /DEMO_DISCOUNT_RATE_PCT = 10/)
   assert.match(landing, /https:\/\/spandanroy\.dev/)
 
   // Removed unsupported content & broken links
@@ -94,6 +103,7 @@ test('LandingPage uses honest R&D financial planning copy and removes artificial
     /PharmaNexus/i,
   ]) {
     assert.doesNotMatch(landing, forbidden, `LandingPage should not contain ${forbidden}`)
+    assert.doesNotMatch(demoComponent, forbidden, `NpvInteractiveExample should not contain ${forbidden}`)
   }
 })
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Radar, RadarChart, PolarGrid, PolarAngleAxis, ResponsiveContainer } from 'recharts'
 import { supabase } from '@/lib/supabaseClient'
@@ -12,6 +12,7 @@ import {
   type CompoundComparisonRecord,
   type LoadState,
 } from '@/adapters'
+import { ConfirmDeleteDialog } from '@/components/ConfirmDeleteDialog'
 import { DataStateBanner } from '@/components/DataStateBanner'
 import { useAppStore } from '@/store'
 import type { FeatureSet, TherapeuticArea } from '@/types'
@@ -50,11 +51,13 @@ export function CompareTab() {
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<CompoundComparisonRecord | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const [savedState, setSavedState] = useState<LoadState<CompoundComparisonRecord[]>>(() =>
     createInitialLoadState<CompoundComparisonRecord[]>()
   )
+  const deleteFallbackFocusRef = useRef<HTMLHeadingElement | null>(null)
 
   const loadSaved = useCallback(async () => {
     setSavedState((prev) => ({ ...prev, status: 'loading', error: null }))
@@ -131,17 +134,20 @@ export function CompareTab() {
     setActionError(null)
   }
 
-  const handleDelete = async (id: string) => {
-    if (deletingId) return
+  const confirmDelete = async () => {
+    if (!pendingDelete || deletingId) return
+    const target = pendingDelete
     setActionError(null)
     setActionSuccess(null)
-    setDeletingId(id)
+    setDeletingId(target.id)
     try {
-      await adapter.deleteComparison(id)
-      setActionSuccess('Saved comparison deleted.')
+      await adapter.deleteComparison(target.id)
+      setActionSuccess(`Saved comparison "${target.name}" deleted.`)
+      setPendingDelete(null)
       await loadSaved()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to delete comparison.'))
+      setPendingDelete(null)
     } finally {
       setDeletingId(null)
     }
@@ -163,7 +169,12 @@ export function CompareTab() {
             <button type="button" className="btn-primary text-xs px-3 py-1.5" disabled={saving} onClick={() => void handleSave()}>
               {saving ? 'Saving...' : 'Save Comparison'}
             </button>
-            <button type="button" className="btn-ghost text-xs" onClick={() => void loadSaved()}>
+            <button
+              type="button"
+              className="btn-ghost text-xs"
+              aria-label="Refresh saved comparisons"
+              onClick={() => void loadSaved()}
+            >
               ↻
             </button>
           </div>
@@ -218,64 +229,122 @@ export function CompareTab() {
         ) : null}
       </div>
 
+      <div className="rounded-xl border border-white/10 bg-surface-1 px-4 py-2.5 text-xs text-ink-secondary">
+        Starting preset values are neutral illustrative defaults normalized on a 0–1 scale: Compound A begins at
+        {' '}Toxicity 0.30, Bioavailability 0.70, Solubility 0.60, Binding affinity 0.80, Molecular weight 0.50;
+        {' '}Compound B begins with higher Toxicity (0.45) and lower Binding affinity (0.65) so differences are immediately visible.
+        {' '}Adjust any slider or load a saved profile below.
+      </div>
+
       <div className="grid xl:grid-cols-2 gap-4">
         <div className="card-p space-y-2">
           <h3 className="font-display text-base">Compound A Profile (user input)</h3>
-          {featureKeys.map((key) => (
-            <div key={`A-${key}`} className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-ink-secondary">
-                <label>{featureLabels[key]}</label>
-                <span className="rounded border border-line px-1.5 py-0.5 text-[10px] font-mono">{a[key].toFixed(2)}</span>
+          {featureKeys.map((key) => {
+            const sliderId = `compare-a-${key}`
+            const labelText = `Compound A — ${featureLabels[key]}`
+            return (
+              <div key={`A-${key}`} className="space-y-1">
+                <div className="flex items-center justify-between text-xs text-ink-secondary">
+                  <label htmlFor={sliderId}>{featureLabels[key]}</label>
+                  <span className="rounded border border-line px-1.5 py-0.5 text-[10px] font-mono">{a[key].toFixed(2)}</span>
+                </div>
+                <input
+                  id={sliderId}
+                  aria-label={labelText}
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={a[key]}
+                  style={{ ['--val' as string]: `${a[key] * 100}%` }}
+                  onChange={(e) => setFeatureA(key, Number(e.target.value))}
+                />
               </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={a[key]}
-                style={{ ['--val' as string]: `${a[key] * 100}%` }}
-                onChange={(e) => setFeatureA(key, Number(e.target.value))}
-              />
-            </div>
-          ))}
+            )
+          })}
         </div>
 
         <div className="card-p space-y-2">
           <h3 className="font-display text-base">Compound B Profile (user input)</h3>
-          {featureKeys.map((key) => (
-            <div key={`B-${key}`} className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-ink-secondary">
-                <label>{featureLabels[key]}</label>
-                <span className="rounded border border-line px-1.5 py-0.5 text-[10px] font-mono">{b[key].toFixed(2)}</span>
+          {featureKeys.map((key) => {
+            const sliderId = `compare-b-${key}`
+            const labelText = `Compound B — ${featureLabels[key]}`
+            return (
+              <div key={`B-${key}`} className="space-y-1">
+                <div className="flex items-center justify-between text-xs text-ink-secondary">
+                  <label htmlFor={sliderId}>{featureLabels[key]}</label>
+                  <span className="rounded border border-line px-1.5 py-0.5 text-[10px] font-mono">{b[key].toFixed(2)}</span>
+                </div>
+                <input
+                  id={sliderId}
+                  aria-label={labelText}
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={b[key]}
+                  style={{ ['--val' as string]: `${b[key] * 100}%` }}
+                  onChange={(e) => setFeatureB(key, Number(e.target.value))}
+                />
               </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={b[key]}
-                style={{ ['--val' as string]: `${b[key] * 100}%` }}
-                onChange={(e) => setFeatureB(key, Number(e.target.value))}
-              />
-            </div>
-          ))}
+            )
+          })}
         </div>
       </div>
 
-      <div className="card-p">
-        <h3 className="font-display text-lg mb-2">A vs B Radar</h3>
-        <ResponsiveContainer width="100%" height={340}>
-          <RadarChart data={data}>
-            <PolarGrid stroke="rgba(0,200,150,0.2)" />
-            <PolarAngleAxis dataKey="feature" stroke="var(--ink-secondary)" />
-            <Radar name="A" dataKey="A" stroke="var(--state-pass)" fill="rgba(0,200,150,0.2)" fillOpacity={0.6} />
-            <Radar name="B" dataKey="B" stroke="var(--state-info)" fill="rgba(77,166,255,0.18)" fillOpacity={0.6} />
-          </RadarChart>
-        </ResponsiveContainer>
+      <div className="grid lg:grid-cols-2 gap-4 items-stretch">
+        <div className="card-p">
+          <h3 className="font-display text-lg mb-2">A vs B Radar</h3>
+          <ResponsiveContainer width="100%" height={300}>
+            <RadarChart data={data}>
+              <PolarGrid stroke="rgba(0,200,150,0.2)" />
+              <PolarAngleAxis dataKey="feature" stroke="var(--ink-secondary)" />
+              <Radar name="Compound A" dataKey="A" stroke="var(--state-pass)" fill="rgba(0,200,150,0.2)" fillOpacity={0.6} />
+              <Radar name="Compound B" dataKey="B" stroke="var(--state-info)" fill="rgba(77,166,255,0.18)" fillOpacity={0.6} />
+            </RadarChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className="card-p flex flex-col">
+          <h3 className="font-display text-lg mb-2">Numeric Values (A vs B)</h3>
+          <p className="text-xs text-ink-secondary mb-3">
+            Normalized 0.00–1.00 values mirrored from the sliders and radar chart above.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-xs uppercase tracking-wider text-ink-secondary">
+                <tr>
+                  <th scope="col" className="py-2 pr-3 text-left">Metric</th>
+                  <th scope="col" className="py-2 px-2 text-right">Compound A</th>
+                  <th scope="col" className="py-2 px-2 text-right">Compound B</th>
+                  <th scope="col" className="py-2 pl-2 text-right">Diff (A − B)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {featureKeys.map((key) => {
+                  const diff = a[key] - b[key]
+                  const diffLabel = `${diff > 0 ? '+' : ''}${diff.toFixed(2)}`
+                  return (
+                    <tr key={`row-${key}`} className="border-t border-white/10">
+                      <th scope="row" className="py-2 pr-3 text-left font-medium text-ink-primary">
+                        {featureLabels[key]}
+                      </th>
+                      <td className="py-2 px-2 text-right font-mono text-[#00C896]">{a[key].toFixed(2)}</td>
+                      <td className="py-2 px-2 text-right font-mono text-[#4DA6FF]">{b[key].toFixed(2)}</td>
+                      <td className="py-2 pl-2 text-right font-mono text-ink-secondary">{diffLabel}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div className="card-p space-y-3">
-        <h3 className="font-display text-base">Saved Comparisons</h3>
+        <h3 ref={deleteFallbackFocusRef} tabIndex={-1} className="font-display text-base focus:outline-none">
+          Saved Comparisons
+        </h3>
         <DataStateBanner
           status={savedState.status}
           error={savedState.error}
@@ -302,7 +371,8 @@ export function CompareTab() {
                     type="button"
                     className="btn-ghost text-xs text-red-300 disabled:opacity-50"
                     disabled={deletingId === row.id}
-                    onClick={() => void handleDelete(row.id)}
+                    aria-label={`Delete comparison ${row.name}`}
+                    onClick={() => setPendingDelete(row)}
                   >
                     {deletingId === row.id ? 'Deleting...' : 'Delete'}
                   </button>
@@ -312,6 +382,20 @@ export function CompareTab() {
           </div>
         ) : null}
       </div>
+
+      <ConfirmDeleteDialog
+        open={pendingDelete !== null}
+        itemType="comparison"
+        itemName={pendingDelete?.name ?? ''}
+        description="This saved compound profile comparison will be permanently removed from your workspace."
+        confirmLabel="Delete comparison"
+        busy={deletingId !== null}
+        fallbackFocusRef={deleteFallbackFocusRef}
+        onCancel={() => {
+          if (!deletingId) setPendingDelete(null)
+        }}
+        onConfirm={() => void confirmDelete()}
+      />
     </section>
   )
 }

@@ -93,7 +93,12 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
       if (vp.isMobileDrawer) {
         await expect(toggleBtn).toBeVisible()
         await toggleBtn.click()
+        await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
         await expect(page.locator('aside').getByRole('button', { name: 'Financial Planning', exact: true })).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+        await expect(toggleBtn).toBeFocused()
+        await toggleBtn.click()
       } else {
         await expect(page.locator('aside')).toBeVisible()
       }
@@ -120,7 +125,7 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
       expect(JSON.parse(payload.content).outputs.npv).toBe(4.13)
 
       // 5. Risk Register form & risk card accessible without clipping or overflow
-      await openSidebarTab(page, 'Risk register')
+      await openSidebarTab(page, 'Risk Register')
       await expect(page.getByRole('heading', { name: 'Risk Register' }).first()).toBeVisible()
       await expect(page.getByText('Phase III Enrollment Velocity Risk')).toBeVisible()
       await assertNoPageHorizontalOverflow(page)
@@ -289,5 +294,154 @@ test.describe('MODE A (Isolated) — Mobile Responsiveness & Landing Experience 
       await expect(page.locator('.animate-bounce')).toHaveCount(0)
     }
   })
-})
 
+  test('TEST 20: Interactive homepage NPV demo computes exact values, syncs slider/keyboard, handles invalid input & reset, makes zero storage/network writes, and works cleanly on desktop and mobile', async ({
+    page,
+    context,
+  }, testInfo) => {
+    const harness = new IsolatedSupabaseHarness()
+    await harness.attachToContext(context)
+
+    const isMobileProject = testInfo.project.name === 'chromium-mobile'
+    await page.setViewportSize(isMobileProject ? { width: 390, height: 844 } : { width: 1440, height: 900 })
+
+    const networkRequests: string[] = []
+    page.on('request', (req) => {
+      networkRequests.push(req.url())
+    })
+
+    await page.goto('/')
+    const example = page.locator('#example')
+
+    // Reachable from header navigation
+    if (isMobileProject) {
+      await page.getByRole('button', { name: 'Open navigation menu' }).click()
+      await page.locator('#landing-mobile-nav').getByRole('link', { name: 'Example', exact: true }).click()
+    } else {
+      await page.locator('header nav[aria-label="Primary"]').getByRole('link', { name: 'Example', exact: true }).click()
+    }
+    await expect(example).toBeVisible()
+
+    // Honest privacy note, View source link, and Sign in link
+    await expect(example.getByText('Illustrative example. Changes stay on this page.')).toBeVisible()
+    await expect(example.getByRole('link', { name: 'View source', exact: true })).toHaveAttribute(
+      'href',
+      'https://github.com/matrixminer07/NexaCliniQ'
+    )
+    await expect(example.getByRole('link', { name: 'Sign in to workspace', exact: true })).toHaveAttribute(
+      'href',
+      '/login'
+    )
+
+    const inflowInput = page.locator('#example-year-one-inflow')
+    const slider = page.locator('#example-year-one-inflow-slider')
+    const resetBtn = example.getByRole('button', { name: 'Reset example', exact: true })
+    const resultsPanel = page.getByTestId('demo-results-panel')
+    const npvValue = page.getByTestId('demo-revised-npv')
+    const npvCell = page.getByTestId('demo-revised-npv-cell')
+    const inflowCell = page.getByTestId('demo-revised-inflow-cell')
+    const deltaValue = page.getByTestId('demo-npv-delta')
+    const arithmetic = page.getByTestId('demo-arithmetic')
+    const explanation = page.getByTestId('demo-explanation')
+
+    // Record baseline storage and request count after initial load
+    const storageBefore = await page.evaluate(() => ({
+      local: Object.keys(localStorage),
+      session: Object.keys(sessionStorage),
+      cookies: document.cookie,
+    }))
+    const requestsBeforeInteraction = networkRequests.length
+
+    // Initial state ($121.00 -> $10.00)
+    await expect(inflowInput).toHaveValue('121.00')
+    await expect(slider).toHaveValue('121')
+    await expect(npvValue).toHaveText('$10.00')
+    await expect(deltaValue).toHaveText('+$10.00')
+    await expect(arithmetic).toHaveText('$121.00 \u00F7 1.10 \u2212 $100.00 = $10.00')
+    await expect(resetBtn).toBeDisabled()
+
+    // Exact typed reference cases
+    const typedCases = [
+      { input: '0', inflow: '$0.00', npv: '\u2212$100.00', delta: '\u2212$100.00', eq: '$0.00 \u00F7 1.10 \u2212 $100.00 = \u2212$100.00', text: /falling \$100\.00 short/i },
+      { input: '99', inflow: '$99.00', npv: '\u2212$10.00', delta: '\u2212$10.00', eq: '$99.00 \u00F7 1.10 \u2212 $100.00 = \u2212$10.00', text: /falling \$10\.00 short/i },
+      { input: '110', inflow: '$110.00', npv: '$0.00', delta: '$0.00', eq: '$110.00 \u00F7 1.10 \u2212 $100.00 = $0.00', text: /breaking even/i },
+      { input: '121', inflow: '$121.00', npv: '$10.00', delta: '+$10.00', eq: '$121.00 \u00F7 1.10 \u2212 $100.00 = $10.00', text: /exceeding the \$100\.00 outlay by \$10\.00/i },
+      { input: '121.01', inflow: '$121.01', npv: '$10.01', delta: '+$10.01', eq: '$121.01 \u00F7 1.10 \u2212 $100.00 = $10.01', text: /exceeding the \$100\.00 outlay by \$10\.01/i },
+      { input: '132', inflow: '$132.00', npv: '$20.00', delta: '+$20.00', eq: '$132.00 \u00F7 1.10 \u2212 $100.00 = $20.00', text: /exceeding the \$100\.00 outlay by \$20\.00/i },
+    ]
+
+    for (const c of typedCases) {
+      await inflowInput.fill(c.input)
+      await expect(inflowInput).toHaveAttribute('aria-invalid', 'false')
+      await expect(inflowCell).toHaveText(c.inflow)
+      await expect(npvCell).toHaveText(c.npv)
+      await expect(npvValue).toHaveText(c.npv)
+      await expect(deltaValue).toHaveText(c.delta)
+      await expect(deltaValue).not.toContainText('%')
+      await expect(arithmetic).toHaveText(c.eq)
+      await expect(explanation).toContainText(c.text)
+    }
+
+    // Slider sync + keyboard ArrowRight/ArrowLeft
+    await slider.fill('110')
+    await expect(inflowInput).toHaveValue('110.00')
+    await expect(npvValue).toHaveText('$0.00')
+    await slider.focus()
+    await page.keyboard.press('ArrowRight')
+    await expect(slider).toHaveValue('111')
+    await expect(inflowInput).toHaveValue('111.00')
+    await page.keyboard.press('ArrowLeft')
+    await expect(slider).toHaveValue('110')
+    await expect(inflowInput).toHaveValue('110.00')
+
+    // Invalid inputs withhold results and show accessible inline alert; Reset recovers cleanly
+    for (const badInput of ['', 'abc', '121.005', '-5', '251']) {
+      await inflowInput.fill(badInput)
+      await expect(inflowInput).toHaveAttribute('aria-invalid', 'true')
+      await expect(example.getByRole('alert')).toBeVisible()
+      await expect(resultsPanel).toHaveCount(0)
+      await expect(npvCell).toHaveText('—')
+      await expect(inflowCell).toHaveText('—')
+      await expect(resetBtn).toBeEnabled()
+    }
+
+    await resetBtn.click()
+    await expect(inflowInput).toHaveValue('121.00')
+    await expect(inflowInput).toHaveAttribute('aria-invalid', 'false')
+    await expect(slider).toHaveValue('121')
+    await expect(npvValue).toHaveText('$10.00')
+    await expect(resetBtn).toBeDisabled()
+
+    // Confirm calculator interaction performed zero network requests and zero storage writes
+    expect(networkRequests.length).toBe(requestsBeforeInteraction)
+    const storageAfter = await page.evaluate(() => ({
+      local: Object.keys(localStorage),
+      session: Object.keys(sessionStorage),
+      cookies: document.cookie,
+    }))
+    expect(storageAfter).toEqual(storageBefore)
+
+    // Compact mobile 375px overflow check on #example
+    if (!isMobileProject) {
+      await page.setViewportSize({ width: 375, height: 812 })
+      await example.scrollIntoViewIfNeeded()
+      await assertNoPageHorizontalOverflow(page)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await assertNoPageHorizontalOverflow(page)
+    } else {
+      await assertNoPageHorizontalOverflow(page)
+    }
+
+    // Reload resets demo back to $121.00 / $10.00 (component memory only)
+    await inflowInput.fill('132')
+    await expect(npvValue).toHaveText('$20.00')
+    await page.reload()
+    await expect(page.locator('#example-year-one-inflow')).toHaveValue('121.00')
+    await expect(page.getByTestId('demo-revised-npv')).toHaveText('$10.00')
+
+    // Sign in link navigates honestly to /login
+    await page.locator('#example').getByRole('link', { name: 'Sign in to workspace', exact: true }).click()
+    await page.waitForURL(/\/login(?:$|[?#])/)
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  })
+})

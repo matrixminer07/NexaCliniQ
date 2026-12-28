@@ -184,7 +184,7 @@ test.describe('MODE A (Isolated) — Financial Planning, Saved Scenarios & Histo
     // then immediately switch to Orphan Asset Archive Target in the revision table.
     const baseCard = page.locator('article').filter({ hasText: 'Orphan Asset Base' })
     await baseCard.getByRole('button', { name: 'Open', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Financial Planning', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Financial Planning', exact: true, level: 2 })).toBeVisible()
     await expect(page.getByLabel('Scenario name')).toHaveValue('Orphan Asset Base')
 
     const targetRow = page.locator('tbody tr', { hasText: 'Orphan Asset Archive Target' }).first()

@@ -1,394 +1,195 @@
-# NexaCliniQ / PharmaNexus Drug Discovery Platform
+# NexaCliniQ — R&D Scenario Planner
 
-PharmaNexus is a multi-service drug discovery intelligence platform combining:
+NexaCliniQ is a pharmaceutical R&D financial scenario planning workspace built with React, Vite, TypeScript, and Supabase (PostgreSQL, Auth, and private Storage).
 
-- A Flask API for prediction, explainability, strategy, and portfolio analytics.
-- A React + Vite frontend for interactive decision support.
-- Optional Node.js backend endpoints for strategy/contact/auth workflows.
-- Optional advanced modules for ChEMBL ingestion, SMILES, active learning, LLM analyst, and GNN.
+- **Live site:** [https://nexa-clini-q.vercel.app](https://nexa-clini-q.vercel.app)
+- **Interactive example (no account required):** [https://nexa-clini-q.vercel.app/#example](https://nexa-clini-q.vercel.app/#example)
+- **Author:** [Spandan Roy](https://spandanroy.dev)
 
-The default API surface runs on port 5000 and exposes REST plus Socket.IO events.
+> **Important scope notice:** NexaCliniQ is a research and software-engineering portfolio project. It does **not** provide clinical, regulatory, or investment advice. The predictive ML service is disabled (existing legacy model artifacts are quarantined and unvalidated), transactional email delivery is unconfigured on frontend-only deployments, and authenticated live production E2E checks (`LIVE-01`–`LIVE-04`) remain pending manual dispatch.
 
-## Table of Contents
+---
 
-- Overview
-- Architecture
-- Prerequisites
-- Quick Start
-- Installation Details
-- Run Modes
-- API Catalog (Grouped)
-- WebSocket Events
-- Configuration and Feature Flags
-- Testing
-- Troubleshooting
-- Project Structure
-- Component READMEs
+## Why NexaCliniQ?
 
-## Overview
+Early-stage R&D teams often model program NPVs in spreadsheets where overwriting one cell silently erases prior assumptions, makes revision comparisons error-prone, and leaves exported reports unverified. NexaCliniQ keeps calculations explicit and auditable:
 
-Primary capabilities:
+- Every calculation executes in PostgreSQL `NUMERIC` arithmetic (not floating-point estimates in the browser).
+- Every saved edit appends an **immutable revision** (`v1`, `v2`, ...) rather than overwriting history.
+- Revisions can be compared side by side against a selectable baseline with explicit delta signs and mixed-currency/mixed-method guards.
+- Exported CSV and JSON reports are stored in private owner-scoped Storage, checksummed with Web Crypto SHA-256, CSV formula-neutralized, and downloaded as verified same-origin Blobs.
 
-- Drug success probability prediction (single, batch, ensemble).
-- Explainability and interpretability (SHAP, phase probabilities, confidence interval).
-- Counterfactual recommendation generation.
-- Financial modeling (NPV, sensitivity, Monte Carlo, portfolio optimization).
-- Strategy analytics (market sizing, risk register, roadmap, executive summary).
-- Governance and audit features (validation, transparency report, prediction history).
+---
 
-This repository is built for research and planning workflows. It is not for clinical decision making.
+## The `$110 → $121` Example
 
-## Architecture
+Keep initial outlay fixed at **$100.00 USD** and the annual discount rate fixed at **10%**:
 
-Main runtime components:
+| Scenario | Initial outlay | Discount rate | Year 1 inflow | Formula | NPV (USD) |
+| :--- | :---: | :---: | :---: | :--- | :---: |
+| **Baseline (v1)** | `$100.00` | `10%` | `$110.00` | `$110.00 ÷ 1.10 − $100.00` | **`$0.00`** |
+| **Revised inflow (v2)** | `$100.00` | `10%` | `$121.00` | `$121.00 ÷ 1.10 − $100.00` | **`$10.00`** |
 
-- Flask service: root app in app.py (API + Socket.IO on 5000).
-- React frontend: frontend app (Vite dev server on 5173).
-- Optional Node backend: node-backend service (Express on 5050).
-- Docker stack: PostgreSQL, Redis, backend, streamlit, Node backend, celery, flower, nginx.
+Increasing Year 1 inflow by **+$11.00** increases NPV by **+$10.00** (`$11.00 ÷ 1.10 = $10.00`). Reversing the baseline flips both signs (`-$11.00` inflow, `-$10.00` NPV).
 
-Data/storage behavior:
+**How to reproduce it:**
+1. **No account required:** Open [`/#example`](https://nexa-clini-q.vercel.app/#example) (or run `npm run build` and preview locally), adjust the revised Year 1 inflow input or slider between `$110.00` and `$121.00`, and inspect the formula and delta readouts. All edits stay in memory on that page.
+2. **Automated math verification:** Run `npm run test:npv-demo` (checks the public calculator exact arithmetic and bounds) and `npm run test:financial` (checks all 4 reference NPV cases and baseline reversal delta logic).
 
-- Backend services use PostgreSQL via DATABASE_URL for predictions, auth, audit, active learning, and model versioning.
-- Redis is used for rate limiting/session support, Celery broker/backend, and drift-check counters.
+---
 
-## Prerequisites
+## Screenshots
 
-- Python 3.11 or 3.12 recommended.
-- Node.js 18+ and npm.
-- Git and a shell (bash for setup.sh/run.sh).
-- Optional: Docker and Docker Compose.
+Captured locally using Playwright against the isolated test harness (`docs/screenshots/`) with clearly labeled fictional data and no emails, tokens, keys, or browser chrome.
 
-Notes on optional ML dependencies:
+### Interactive Public Calculator (`/#example`, Desktop `1440×900`)
+![Interactive public NPV calculator comparing $110 baseline and $121 revised inflow](docs/screenshots/public-npv-calculator.png)
 
-- RDKit is optional and may not be available on all Python versions/platforms.
-- Torch and torch_geometric are optional and required for GNN endpoints.
-- ANTHROPIC_API_KEY is optional and only needed for analyst endpoints.
+### Signed-In Revision Comparison (`Financial Planning`, Desktop `1440×900`)
+![Compare revisions panel showing Base Case 110 baseline, Upside Case 121 deltas, and Two-Year Plan missing year handling](docs/screenshots/revision-comparison.png)
 
-Google OAuth notes:
+### Interactive Calculator (Mobile `390×844`)
+![Responsive mobile view of the Simple Annual NPV Comparison calculator card](docs/screenshots/mobile-npv-calculator.png)
 
-- Backend requires `GOOGLE_CLIENT_ID` (used to verify Google ID tokens).
-- Frontend requires `VITE_GOOGLE_CLIENT_ID` (used by Google login button).
-- Use the same OAuth Web Client ID value for both variables.
+---
 
-## Quick Start
+## What You Can Save vs. What Stays Illustrative
 
-### Option A: Local (recommended for development)
+| Area | Status | Notes |
+| :--- | :--- | :--- |
+| **Financial Planning** (`/app?tab=financial-planning`) | Saved to Supabase | Projects, Simple Annual & Legacy Ramp NPV revisions (`v1`, `v2`, ...), notes, tags, archive, side-by-side comparison (up to 4 revisions), verified CSV/JSON report export. |
+| **Saved Scenarios** (`/app?tab=scenarios`) | Saved to Supabase | Paginated view over `scenario_latest_revision_v` (one card per active scenario), server-side search by name/description, retryable `Open` handoff into Financial Planning, and `Archive`. |
+| **Risk Register** (`/app?tab=risk-register`) | Saved to Supabase | Private owner-scoped CRUD with computed `P×I` score, optional project association preserved across edits, and delete confirmation dialog. |
+| **Roadmap** (`/app?tab=roadmap`) | Saved to Supabase | Private owner-scoped 5-year milestones with USD budget labels (`Budget (USD $M)`), year filters, optional project association preserved across edits, and delete confirmation dialog. |
+| **History & Reports** (`/app?tab=history`) | Saved to Supabase | Paginated immutable revisions (`25`/page) and private report metadata (`25`/page) with `Load more`, SHA-256 verification, and Blob downloads. |
+| **Compare compounds** (`/app?tab=compare`) | Saved to Supabase | User-entered Compound A/B slider profiles saved for side-by-side visual comparison (does **not** run ML inference). |
+| **Public `/#example` calculator** | Illustrative only | In-memory one-year USD example. Zero network, storage, or account writes. |
+| **Reference tabs (`(Reference)`)** | Illustrative only | Grouped under a collapsible disclosure in the sidebar; static example templates separated from user workspace records. |
+| **Predict (Pending)** | Disabled | Honest availability page. No prediction calls are made; legacy `.joblib` artifacts are quarantined and unvalidated. |
 
-```bash
-# from repository root
-pip install -r requirements.txt
-python -c "import models; models.train_model(); models.train_ensemble(); print('Models ready')"
+---
 
-# Terminal 1
-python app.py
+## 60-Second Walkthrough (No Shared Credentials Required)
 
-# Terminal 2
-cd frontend
-npm install
-npm run dev
-```
+1. Open [https://nexa-clini-q.vercel.app](https://nexa-clini-q.vercel.app) (or your local server) and inspect the hero video (`prefers-reduced-motion` pauses playback automatically).
+2. Scroll to **Illustrative example · USD** (`/#example`).
+3. Change the revised Year 1 inflow from `$121.00` to `$110.00` (break-even `$0.00`), then to `$154.00` (`+$40.00` NPV), or drag/arrow-key the slider.
+4. Click **Reset example** to restore `$121.00`.
+5. Optionally review the worked logic in [`frontend/src/components/landing/NpvInteractiveExample.tsx`](frontend/src/components/landing/NpvInteractiveExample.tsx) and the isolated E2E suite in [`tests/e2e/isolated/`](tests/e2e/isolated/) without needing any Supabase account.
 
-Access points:
+---
 
-- Frontend: http://localhost:5173
-- Flask API health: http://localhost:5000/health
-
-### Option B: Scripted bootstrap
-
-```bash
-bash setup.sh
-bash run.sh
-```
-
-### Option C: Docker stack
-
-```bash
-docker-compose up -d --build
-docker-compose ps
-```
-
-Common service ports:
-
-- API backend: 5000
-- Optional Node backend: 5050
-- Streamlit service: 8501
-- PostgreSQL: 5432
-- Redis: 6379
-- Flower: 5555
-- Nginx: 80/443
-
-## Installation Details
-
-### Python dependencies
-
-Install from requirements.txt:
-
-```bash
-pip install -r requirements.txt
-```
-
-Optional installs:
-
-```bash
-# RDKit (if available for your platform/python)
-pip install rdkit-pypi==2022.9.5
-
-# GNN support
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install torch_geometric
-```
-
-### Frontend dependencies
-
-```bash
-cd frontend
-npm install
-```
-
-### Optional Node backend dependencies
-
-```bash
-cd node-backend
-npm install
-```
-
-## Run Modes
-
-### Canonical API mode
-
-Run app.py for the full API and Socket.IO feature set:
-
-```bash
-python app.py
-```
-
-### Alternative backend module mode
-
-The backend folder also contains an API app that can be run independently:
-
-```bash
-cd backend
-python api.py
-```
-
-### Optional Node backend mode
-
-```bash
-cd node-backend
-npm run dev
-```
-
-For newsletter email delivery from the landing page contact/subscribe form, set the following in node-backend/.env:
-
-- CONTACT_FROM_EMAIL
-- CONTACT_TEAM_EMAIL
-- CONTACT_REPLY_TO (optional)
-- CONTACT_BRAND_NAME (optional)
-- RESEND_API_KEY or SENDGRID_API_KEY
-
-Node backend newsletter endpoints:
-
-- POST /api/contact
-- GET /api/unsubscribe?token=<token>
-
-## API Catalog (Grouped)
-
-The canonical API is served by app.py. Many endpoints also expose /api-prefixed aliases.
-
-### Core prediction and explainability
-
-- POST /predict
-- POST /predict-batch
-- POST /predict-ensemble
-- POST /counterfactual
-- POST /shap
-- POST /admet
-
-### History and metadata
-
-- GET /health
-- GET /model/info
-- GET /model/cv-report
-- GET /history
-- GET /stats
-- GET /compound/<compound_id>
-- POST /compounds/<cid>/tags
-- POST /compounds/<cid>/notes
-
-### Financial and portfolio
-
-- POST /financial/npv
-- POST /financial/sensitivity
-- POST /optimize-portfolio
-
-### Scenario management
-
-- GET /scenarios
-- POST /scenarios
-- GET /scenarios/<sid>
-- DELETE /scenarios/<sid>
-
-### Strategy and planning
-
-- GET /strategy/options
-- GET /strategy/competitive-landscape
-- GET /strategy/regulatory-timeline
-- GET /strategy/partnerships
-- GET /strategy/roadmap
-- GET /strategy/feature-tracker
-- GET /strategy/market-sizing
-- GET /strategy/risk-register
-- GET /strategy/financial-detail
-- GET /strategy/executive-summary
-
-### Reporting and governance
-
-- POST /export/pdf
-- GET /transparency-report
-
-### Scientific and advanced modules
-
-- GET /therapeutic-areas
-- POST /predict-ta
-- POST /predict-therapeutic-area
-- POST /predict-smiles
-- POST /data/import-chembl
-- POST /predict-gnn
-- GET /gnn/status
-
-### Active learning and analyst
-
-- GET /active-learning/queue
-- GET /active-learning/stats
-- POST /active-learning/label/<qid>
-- POST /analyst/ask
-- POST /analyst/suggestions
-
-### Representative request example
-
-```bash
-curl -X POST http://localhost:5000/predict \
-  -H "Content-Type: application/json" \
-  -d '{"toxicity":0.3,"bioavailability":0.7,"solubility":0.6,"binding":0.8,"molecular_weight":0.5}'
-```
-
-## WebSocket Events
-
-Socket.IO event handlers in app.py:
-
-- predict_realtime
-- financial_update
-- run_montecarlo
-- run_sensitivity
-
-Typical connection target:
+## Architecture Overview
 
 ```text
-http://localhost:5000
+Browser (React 18 + Vite 6 + TypeScript + Tailwind)
+  ├── Public routes: /, /intro, /login, /auth/callback, /auth/reset-password
+  ├── Protected workspace (lazy-loaded): /app, /profile, /dashboard -> /app
+  └── Admin console (lazy-loaded, RoleRoute): /admin-site (admin role only)
+            │
+            ▼  (Supabase JS client with public anon/publishable key only)
+Supabase (Active Production Backend)
+  ├── Auth: email/password, recovery/reset, optional Google OAuth flag
+  ├── PostgreSQL: 19 RLS-enabled tables, 4 security_invoker views, NUMERIC NPV RPCs
+  └── Storage: private `reports` bucket (SHA-256 verified Blob uploads & downloads)
+
+Optional / Historical Services (Not Required for Core Workspace)
+  ├── node-backend/  (Express companion API for optional landing feed/newsletter)
+  └── backend/ & root *.py  (Legacy/experimental Flask + ML scripts; unhosted & disabled)
 ```
 
-## Configuration and Feature Flags
+---
 
-Environment templates:
+## Selected Implementation Decisions
 
-- .env.example
-- node-backend/.env.example
+- **Authoritative math in PostgreSQL:** Financial NPV runs in `public.calculate_npv_simple_annual` and `public.calculate_npv_legacy_ramp` with `NUMERIC` precision and half-away-from-zero currency rounding; UI validation rejects invalid inputs before calling RPCs.
+- **Immutable append-only history & optimistic concurrency:** `scenario_revisions` blocks edits/deletes via database trigger. Saving uses an idempotency key and `p_expected_revision_number` (`SQLSTATE 40001` conflict alert with `Reload latest revision`).
+- **Baseline-relative comparison safeguards:** `frontend/src/lib/revisionCompare.ts` compares up to 4 revisions, reverses signs cleanly when swapping baselines, never treats unmodeled years as `$0.00`, omits percentage change from zero, and withholds deltas across mismatched currencies or methods (no invented FX rates).
+- **Private Blob report downloads:** `frontend/src/adapters/privateReportDownload.ts` verifies SHA-256 checksums on downloaded Blobs, uses same-origin `URL.createObjectURL()`, redacts signed URLs, guards duplicate clicks, and neutralizes CSV formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`).
+- **Route & tab code splitting:** Heavy workspace, admin, profile, auth, and chart routes/tabs are lazy-loaded via `React.lazy` with accessible loading and error recovery (`PageErrorBoundary`). Removing static `manualChunks` prevented `recharts` from being modulepreloaded on `/`.
 
-Important variables:
+---
 
-- DATABASE_URL
-- POSTGRES_PASSWORD
-- REDIS_PASSWORD
-- CELERY_BROKER
-- ANTHROPIC_API_KEY
-- FLOWER_USER / FLOWER_PASSWORD
-- SECRET_KEY / JWT_SECRET_KEY
+## Local Setup & Environment Variables
 
-Feature flag keys in .env.example:
+### Prerequisites
+- Node.js `22.x` LTS (matches `.github/workflows/ci.yml`) and npm
+- Chromium (installed automatically via `npx playwright install chromium` for E2E tests)
 
-- ENABLE_CHEMBL_INTEGRATION
-- ENABLE_SMILES_PIPELINE
-- ENABLE_THERAPEUTIC_MODELS
-- ENABLE_ACTIVE_LEARNING
-- ENABLE_LLM_ANALYST
-- ENABLE_GNN_MODEL
-
-Behavior notes:
-
-- If optional modules are missing, health responses indicate feature availability.
-- SMILES endpoints include fallback behavior when RDKit is unavailable.
-- Analyst endpoints may fail without a valid ANTHROPIC_API_KEY.
-
-## Testing
-
-### Root/backend Python tests
-
+### Install & Run Frontend
 ```bash
-# quick smoke
-python backend/test_api.py
-
-# pytest style (if pytest installed)
-python -m pytest backend/test_api.py -v
+npm ci
 ```
 
-### Node backend tests
+For **basic sign-in and full workspace persistence**, copy `.env.example` values into `frontend/.env` with your own Supabase project:
 
+| Variable | Required? | Purpose |
+| :--- | :---: | :--- |
+| `VITE_SUPABASE_URL` | Required for auth/workspace | Base HTTPS URL of your Supabase project. |
+| `VITE_SUPABASE_ANON_KEY` | Required for auth/workspace | Public `sb_publishable_*` or legacy anon JWT key (**never** `sb_secret_*` or `service_role`; rejected by config validation). |
+| `VITE_SUPABASE_GOOGLE_ENABLED` | Optional (default `false`) | Set to `"true"` only after configuring Google OAuth in Supabase Auth. |
+| `VITE_NODE_API_URL` | Optional | Base URL for the optional `node-backend` companion API. Leave unset on frontend-only deploys to omit optional sections with zero failed fetches. |
+
+> Never put `SUPABASE_SERVICE_ROLE_KEY`, database passwords, or email provider keys in any `VITE_*` variable.
+
+### Workspace Scripts (`package.json`)
+
+| Script | Command | Description |
+| :--- | :--- | :--- |
+| `npm run typecheck` | `tsc --noEmit` (`frontend/`) | Strict TypeScript check. |
+| `npm run lint` | `eslint .` (`frontend/`) | ESLint check across `frontend/`. |
+| `npm run build` | `vite build` (`frontend/`) | Production bundle into `frontend/dist/`. |
+| `npm test` | Runs all 7 root Node test suites | Adapters, migrations, auth, financial math/compare/pagination, landing intro, NPV demo, and feature wiring. |
+| `npm test --workspace=node-backend` | `node --test` (`node-backend/`) | Companion Express API, email branding, and production guard tests. |
+| `npm run test:e2e` | Playwright (`chromium-desktop` + `chromium-mobile`) | Isolated `MODE A` browser suite using deterministic network interception (no live credentials required). |
+| `npm run test:e2e:live` | Playwright (`live-chromium`) | Opt-in `MODE B` live suite (`LIVE-01`–`LIVE-04`); skips safely unless `E2E_*` variables are set. |
+| `npm run test:e2e:report` | `playwright show-report` | Opens the generated HTML report. |
+
+To run the production verification gate unit tests:
 ```bash
-cd node-backend
-npm test
+node --test tests/production-verification-gate.test.mjs
 ```
 
-### Useful health checks
+### Local Production Preview Bundle Measurement
+Measured locally against `frontend/dist` served via `vite preview` (`1440×900`, fresh Chromium context per run, 3 runs, Node `zlib.gzipSync` level 9, media tracked separately):
 
-```bash
-curl http://localhost:5000/health
-curl http://localhost:5050/health
-```
+| Metric (`/`) | Baseline | After Lazy Loading + Chunk Fix | Change |
+| :--- | :---: | :---: | :---: |
+| Initial JS files | `3` (incl. `charts`) | `1` | `-2` chunks |
+| Initial JS (raw / gzip-9) | `1,754,039 B` / `509,223 B` | `1,172,937 B` / `339,651 B` | **`-33.1%` raw / `-33.3%` gzip-9** |
+| Initial CSS (raw / gzip-9) | `130,952 B` / `23,337 B` | `131,097 B` / `23,357 B` | `+145 B` raw / `+20 B` gzip-9 |
+| Non-media same-origin requests | `6` | `4` | `-2` requests |
+| Median DCL / Load (loopback) | `265 ms` / `265 ms` | `268 ms` / `268 ms` | Flat on localhost |
+| Intro hero video (separate) | `2,069,632 B` | `2,069,632 B` (identical SHA-256) | Unchanged |
 
-## Troubleshooting
+*These are local `vite preview` measurements only — not Lighthouse scores or real-user telemetry.*
 
-- Model load errors: run model training commands and confirm model.joblib and ensemble.joblib exist.
-- RDKit import issues: keep RDKit optional and use fallback mode for predict-smiles.
-- Port conflicts: adjust local process bindings for 5000, 5173, and 5050.
-- Docker startup failures: inspect docker-compose logs for backend, postgres, and redis.
-- Analyst endpoint failures: verify ANTHROPIC_API_KEY is set and valid.
+---
 
-## Project Structure
+## Optional Node Backend & Historical Python Files
 
-```text
-.
-├── app.py
-├── api.py
-├── models.py
-├── database.py
-├── requirements.txt
-├── setup.sh
-├── run.sh
-├── docker-compose.yml
-├── backend/
-│   ├── api.py
-│   ├── models.py
-│   ├── requirements.txt
-│   ├── test_api.py
-│   └── services/
-├── frontend/
-│   ├── src/
-│   ├── package.json
-│   └── README.md
-└── node-backend/
-    ├── src/
-    ├── test/
-    └── package.json
-```
+- **`node-backend/` (Optional):** Express companion service providing `/api/strategies`, `/api/analysis`, `/api/contact`, and `/api/unsubscribe`. Production mode requires `AUTH_JWT_SECRET`, `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_ANON_KEY`, retires legacy auth endpoints (`410`), and fails closed (`503`) on mock/unconfigured routes. Email sending (`RESEND_API_KEY` or `SENDGRID_API_KEY`) is optional and **not** configured in frontend-only Vercel deployments.
+- **`backend/` & root `*.py` (Historical / Disabled):** Legacy Flask, ChEMBL, SMILES, GNN, and scikit-learn prototype scripts retained in the repository for reference only. They are **not** deployed in production, existing `model.joblib` / `ensemble.joblib` artifacts are quarantined, and `PredictTab.tsx` makes zero prediction calls.
 
-## Component READMEs
+---
 
-- Frontend guide: frontend/README.md
-- Backend guide: backend/README.md
+## Current Limitations & Pending Checks
 
-These provide component-specific run scripts, test flow, and implementation notes.
+- **Database schema gaps:** `report_metadata` has no `revision_id` FK column or server-side text search index (History & Reports text filter checks loaded rows only); `scenario_latest_revision_v` omits `project_name` (mapped client-side; server-side search matches `name` and `description`); `financial_revision_history_v` search excludes `project_name`; `listProjects`, `listRisks`, and `listMilestones` lack explicit pagination.
+- **Pending live verification:** Authenticated production tests (`LIVE-01`–`LIVE-04`), real email confirmation (`/auth/callback`), password reset (`/auth/reset-password`), authorized admin console walkthrough (`/admin-site`), and mobile hardware checks remain pending manual execution via `.github/workflows/production-verification.yml` (`production-qa` environment).
+- **Non-advice disclaimer:** All financial outputs depend strictly on user-entered assumptions and are not clinical, regulatory, or investment advice.
 
-## License and Use
+---
 
-Internal/research usage context. Validate all outputs before any real-world scientific or business decisions.
+## Documentation
+
+- [`docs/feature-matrix.md`](docs/feature-matrix.md) — Implementation and verification matrix (including Phases 6A–6D).
+- [`docs/production-testing.md`](docs/production-testing.md) — Unit, isolated browser, and opt-in live verification guide.
+- [`docs/environment-config.md`](docs/environment-config.md) — Environment variable reference.
+- [`docs/financial-methods.md`](docs/financial-methods.md) — Exact NPV calculation rules and rounding specification.
+
+---
+
+## Attribution & License
+
+Created and maintained by **Spandan Roy** ([spandanroy.dev](https://spandanroy.dev)). No separate `LICENSE` file is currently present in the repository root; retained for internal/research and portfolio demonstration use.

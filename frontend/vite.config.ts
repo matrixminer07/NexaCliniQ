@@ -17,15 +17,6 @@ export default defineConfig({
     open: false,
   },
   build: {
-    chunkSizeWarningLimit: 1000,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom'],
-          charts: ['recharts'],
-          motion: ['framer-motion']
-        }
-      }
-    }
+    chunkSizeWarningLimit: 1000
   }
 })

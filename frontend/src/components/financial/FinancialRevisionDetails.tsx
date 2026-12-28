@@ -56,8 +56,7 @@ export function FinancialRevisionDetails({
             <span className="font-mono text-slate-200">{outputs.method}@{outputs.method_version}</span>
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500">
-            Revision ID: <span className="font-mono">{revision.revision_id}</span> • Owner:{' '}
-            <span className="font-mono">{revision.owner_id}</span>
+            Revision ID: <span className="font-mono">{revision.revision_id}</span>
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -145,8 +144,8 @@ export function FinancialRevisionDetails({
           <div className="mt-1 font-mono text-2xl font-semibold text-white">
             {formatCurrencyAmount(outputs.npv, outputs.currency)}
           </div>
-          <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500">
-            Exact: {outputs.npv_exact}
+          <div className="mt-0.5 text-[10px] text-slate-500">
+            {outputs.currency_decimals} decimal places ({outputs.currency})
           </div>
         </div>
 
@@ -175,7 +174,7 @@ export function FinancialRevisionDetails({
               ? formatCurrencyAmount(outputs.rnpv, outputs.currency)
               : formatCurrencyAmount(outputs.net_undiscounted_total, outputs.currency)}
           </div>
-          <div className="mt-0.5 text-[10px] text-slate-500">{outputs.computed_by}</div>
+          <div className="mt-0.5 text-[10px] text-slate-500">Stored server result</div>
         </div>
       </div>
 
@@ -205,16 +204,64 @@ export function FinancialRevisionDetails({
         </table>
       </div>
 
-      <div className="rounded-lg border border-white/10 bg-slate-950/40 p-3 text-xs text-slate-400">
-        <p className="font-semibold text-slate-300">Formula & rounding</p>
-        <p className="mt-1 font-mono text-[11px] text-slate-300">{outputs.formula}</p>
-        <p className="mt-1">{outputs.rounding_rule}</p>
-        <ul className="mt-2 list-disc space-y-0.5 pl-4">
-          {outputs.assumptions.map((item, idx) => (
-            <li key={idx}>{item}</li>
-          ))}
-        </ul>
-      </div>
+      <details className="rounded-lg border border-white/10 bg-slate-950/40 p-3 text-xs text-slate-400">
+        <summary className="cursor-pointer select-none font-semibold text-slate-200 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+          Technical provenance &amp; formula details
+        </summary>
+        <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+          <dl className="grid gap-1.5 sm:grid-cols-2 text-[11px]">
+            <div>
+              <dt className="text-slate-500">Owner ID</dt>
+              <dd className="font-mono text-slate-300 break-all">{revision.owner_id}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Computed by</dt>
+              <dd className="font-mono text-slate-300">{outputs.computed_by}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Exact unrounded NPV</dt>
+              <dd className="font-mono text-slate-300 break-all">{outputs.npv_exact}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Idempotency key</dt>
+              <dd className="font-mono text-slate-300 break-all">{revision.idempotency_key ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Scenario ID</dt>
+              <dd className="font-mono text-slate-300 break-all">{revision.scenario_id}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Computed at (UTC)</dt>
+              <dd className="font-mono text-slate-300">{outputs.computed_at_utc}</dd>
+            </div>
+          </dl>
+          <div>
+            <p className="font-semibold text-slate-300">Formula &amp; rounding</p>
+            <p className="mt-1 font-mono text-[11px] text-slate-300">{outputs.formula}</p>
+            <p className="mt-1">{outputs.rounding_rule}</p>
+          </div>
+          {outputs.assumptions.length > 0 ? (
+            <div>
+              <p className="font-semibold text-slate-300">Stored assumptions</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                {outputs.assumptions.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {typeof revision.inputs.duplicated_from_scenario_id === 'string' ? (
+            <p className="text-[11px] text-blue-200/80">
+              Duplicated from scenario{' '}
+              <span className="font-mono">{revision.inputs.duplicated_from_scenario_id}</span>
+              {typeof revision.inputs.duplicated_from_revision_num === 'number'
+                ? ` (rev ${revision.inputs.duplicated_from_revision_num})`
+                : ''}
+              .
+            </p>
+          ) : null}
+        </div>
+      </details>
 
       {/* Tags & Notes */}
       <div className="grid gap-4 md:grid-cols-2">

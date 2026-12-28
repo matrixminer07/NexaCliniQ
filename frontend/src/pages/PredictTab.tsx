@@ -1,7 +1,7 @@
-import { useAppStore } from '@/store'
+import { useWorkspaceNavigation } from '@/hooks/useWorkspaceNavigation'
 
 export function PredictTab() {
-  const setCurrentTab = useAppStore((s) => s.setCurrentTab)
+  const { goToTab } = useWorkspaceNavigation()
 
   return (
     <section className="space-y-5">
@@ -88,16 +88,16 @@ export function PredictTab() {
           Ready-to-use persisted modules remain available while Python ML hosting is pending.
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-primary text-xs px-3 py-1.5" onClick={() => setCurrentTab('financial-planning')}>
+          <button type="button" className="btn-primary text-xs px-3 py-1.5" onClick={() => goToTab('financial-planning')}>
             Financial Planning →
           </button>
-          <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('compare')}>
-            Compare Profiles
+          <button type="button" className="btn-ghost text-xs" onClick={() => goToTab('compare')}>
+            Compare compounds
           </button>
-          <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('risk-register')}>
+          <button type="button" className="btn-ghost text-xs" onClick={() => goToTab('risk-register')}>
             Risk Register
           </button>
-          <button type="button" className="btn-ghost text-xs" onClick={() => setCurrentTab('roadmap')}>
+          <button type="button" className="btn-ghost text-xs" onClick={() => goToTab('roadmap')}>
             Roadmap
           </button>
         </div>

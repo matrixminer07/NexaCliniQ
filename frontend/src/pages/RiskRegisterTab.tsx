@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '@/lib/supabaseClient'
 import {
   AdapterError,
+  createFinancialPlanningAdapter,
   createIdempotencyKey,
   createInitialLoadState,
   createPlanningWorkspaceAdapter,
@@ -10,11 +11,13 @@ import {
   isUnauthorizedError,
   riskInputSchema,
   type LoadState,
+  type ProjectRecord,
   type RiskCategory,
   type RiskRegisterItemRecord,
   type RiskSeverity,
   type RiskStatus,
 } from '@/adapters'
+import { ConfirmDeleteDialog } from '@/components/ConfirmDeleteDialog'
 import { DataStateBanner } from '@/components/DataStateBanner'
 import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
 import { downloadCsv } from '@/utils/export'
@@ -36,6 +39,7 @@ const SEVERITIES: RiskSeverity[] = ['high', 'medium', 'low']
 const STATUSES: RiskStatus[] = ['Open', 'Mitigating', 'Monitored', 'Closed']
 
 type FormState = {
+  project_id: string
   title: string
   category: RiskCategory
   severity: RiskSeverity
@@ -48,6 +52,7 @@ type FormState = {
 }
 
 const EMPTY_FORM: FormState = {
+  project_id: '',
   title: '',
   category: 'Execution',
   severity: 'medium',
@@ -62,27 +67,46 @@ const EMPTY_FORM: FormState = {
 export function RiskRegisterTab() {
   const navigate = useNavigate()
   const adapter = useMemo(() => createPlanningWorkspaceAdapter(supabase), [])
+  const financialAdapter = useMemo(() => createFinancialPlanningAdapter(supabase), [])
   const [state, setState] = useState<LoadState<RiskRegisterItemRecord[]>>(() =>
     createInitialLoadState<RiskRegisterItemRecord[]>()
   )
+  const [projects, setProjects] = useState<ProjectRecord[]>([])
+  const [projectsError, setProjectsError] = useState<string | null>(null)
   const [severityFilter, setSeverityFilter] = useState<'all' | RiskSeverity>('all')
   const [statusFilter, setStatusFilter] = useState<'all' | RiskStatus>('all')
+  const [searchQuery, setSearchQuery] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingOriginalProjectId, setEditingOriginalProjectId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<RiskRegisterItemRecord | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
   const latestRef = useRef<{ data: RiskRegisterItemRecord[]; updatedAt: number } | null>(null)
+  const addRiskBtnRef = useRef<HTMLButtonElement | null>(null)
 
   const load = useCallback(async () => {
     setExportError(null)
     setState((prev) => ({ ...prev, status: 'loading', error: null }))
     try {
-      const rows = await adapter.listRisks()
+      const [rows, projectResult] = await Promise.all([
+        adapter.listRisks(),
+        financialAdapter
+          .listProjects(false)
+          .then((list) => ({ ok: true as const, list }))
+          .catch((err) => ({ ok: false as const, err })),
+      ])
+      if (projectResult.ok) {
+        setProjects(projectResult.list)
+        setProjectsError(null)
+      } else {
+        setProjectsError(formatUserError(projectResult.err, 'Project list unavailable; existing project links are still preserved on edit.'))
+      }
       const now = Date.now()
       latestRef.current = { data: rows, updatedAt: now }
       setState({
@@ -111,11 +135,17 @@ export function RiskRegisterTab() {
       }
       setState({ status: 'error', data: null, error: adapterError, lastUpdatedAt: null })
     }
-  }, [adapter])
+  }, [adapter, financialAdapter])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of projects) map.set(p.id, p.name)
+    return map
+  }, [projects])
 
   const rows = useMemo(() => state.data ?? [], [state.data])
 
@@ -130,18 +160,22 @@ export function RiskRegisterTab() {
     [rows]
   )
 
-  const filtered = useMemo(
-    () =>
-      rows.filter((item) => {
-        if (severityFilter !== 'all' && item.severity !== severityFilter) return false
-        if (statusFilter !== 'all' && item.status !== statusFilter) return false
-        return true
-      }),
-    [rows, severityFilter, statusFilter]
-  )
+  const filtered = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase()
+    return rows.filter((item) => {
+      if (severityFilter !== 'all' && item.severity !== severityFilter) return false
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false
+      if (needle) {
+        const haystack = `${item.title} ${item.category} ${item.description} ${item.mitigation}`.toLowerCase()
+        if (!haystack.includes(needle)) return false
+      }
+      return true
+    })
+  }, [rows, severityFilter, statusFilter, searchQuery])
 
   const startCreate = () => {
     setEditingId(null)
+    setEditingOriginalProjectId(null)
     setForm(EMPTY_FORM)
     setActionError(null)
     setActionSuccess(null)
@@ -150,7 +184,9 @@ export function RiskRegisterTab() {
 
   const startEdit = (risk: RiskRegisterItemRecord) => {
     setEditingId(risk.id)
+    setEditingOriginalProjectId(risk.project_id)
     setForm({
+      project_id: risk.project_id ?? '',
       title: risk.title,
       category: risk.category,
       severity: risk.severity,
@@ -174,7 +210,9 @@ export function RiskRegisterTab() {
 
     const probability = Number(form.probability)
     const impact = Number(form.impact)
+    const selectedProjectId = form.project_id.trim() ? form.project_id.trim() : null
     const parsed = riskInputSchema.safeParse({
+      project_id: selectedProjectId,
       title: form.title,
       category: form.category,
       severity: form.severity,
@@ -194,7 +232,12 @@ export function RiskRegisterTab() {
     setSaving(true)
     try {
       if (editingId) {
-        await adapter.updateRisk(editingId, parsed.data)
+        // Omit project_id if unchanged so adapter never clears an existing association unexpectedly.
+        const updatePayload =
+          selectedProjectId === editingOriginalProjectId
+            ? { ...parsed.data, project_id: undefined }
+            : parsed.data
+        await adapter.updateRisk(editingId, updatePayload)
         setActionSuccess('Risk item updated and verified from Supabase.')
       } else {
         await adapter.createRisk(parsed.data, createIdempotencyKey('risk'))
@@ -202,6 +245,7 @@ export function RiskRegisterTab() {
       }
       setShowForm(false)
       setEditingId(null)
+      setEditingOriginalProjectId(null)
       setForm(EMPTY_FORM)
       await load()
     } catch (error) {
@@ -211,18 +255,21 @@ export function RiskRegisterTab() {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (deletingId) return
+  const confirmDelete = async () => {
+    if (!pendingDelete || deletingId) return
+    const target = pendingDelete
     setActionError(null)
     setActionSuccess(null)
-    setDeletingId(id)
+    setDeletingId(target.id)
     try {
-      await adapter.deleteRisk(id)
+      await adapter.deleteRisk(target.id)
       setActionSuccess('Risk item removed.')
-      if (expanded === id) setExpanded(null)
+      if (expanded === target.id) setExpanded(null)
+      setPendingDelete(null)
       await load()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to delete risk item.'))
+      setPendingDelete(null)
     } finally {
       setDeletingId(null)
     }
@@ -262,7 +309,7 @@ export function RiskRegisterTab() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" className="btn-primary text-xs px-3 py-1.5" onClick={startCreate}>
+            <button ref={addRiskBtnRef} type="button" className="btn-primary text-xs px-3 py-1.5" onClick={startCreate}>
               + Add Risk
             </button>
             <button
@@ -313,11 +360,18 @@ export function RiskRegisterTab() {
               onClick={() => {
                 setShowForm(false)
                 setEditingId(null)
+                setEditingOriginalProjectId(null)
+                setForm(EMPTY_FORM)
               }}
             >
               Cancel
             </button>
           </div>
+          {projectsError ? (
+            <div role="status" className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+              {projectsError}
+            </div>
+          ) : null}
           <div className="grid gap-3 md:grid-cols-2">
             <label className="space-y-1 md:col-span-2">
               <span className="text-xs text-ink-secondary">Risk title *</span>
@@ -329,6 +383,27 @@ export function RiskRegisterTab() {
                 onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
                 placeholder="e.g. Delayed Phase II biomarker assay validation"
               />
+            </label>
+            <label className="space-y-1 md:col-span-2">
+              <span className="text-xs text-ink-secondary">Project association</span>
+              <select
+                aria-label="Risk project"
+                className="input"
+                value={form.project_id}
+                onChange={(e) => setForm((prev) => ({ ...prev, project_id: e.target.value }))}
+              >
+                <option value="">Unassigned (no project)</option>
+                {editingOriginalProjectId && !projectNameById.has(editingOriginalProjectId) ? (
+                  <option value={editingOriginalProjectId}>
+                    Preserved project ({editingOriginalProjectId.slice(0, 8)}… — archived or unavailable)
+                  </option>
+                ) : null}
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="space-y-1">
               <span className="text-xs text-ink-secondary">Category</span>
@@ -467,6 +542,14 @@ export function RiskRegisterTab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label="Search risks"
+              className="input h-9 w-full sm:w-56 text-xs"
+              placeholder="Search risks..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
             {(['all', ...SEVERITIES] as const).map((item) => (
               <button
                 key={item}
@@ -495,7 +578,20 @@ export function RiskRegisterTab() {
           </div>
 
           {filtered.length === 0 ? (
-            <div className="card-p text-sm text-ink-secondary">No risks match the selected filters.</div>
+            <div className="card-p flex flex-wrap items-center justify-between gap-2 text-sm text-ink-secondary">
+              <span>No risks match the selected search or filters.</span>
+              <button
+                type="button"
+                className="btn-ghost text-xs"
+                onClick={() => {
+                  setSearchQuery('')
+                  setSeverityFilter('all')
+                  setStatusFilter('all')
+                }}
+              >
+                Clear filters
+              </button>
+            </div>
           ) : (
             <div className="flex flex-col gap-2.5">
               {filtered.map((risk) => (
@@ -513,7 +609,10 @@ export function RiskRegisterTab() {
                       <div className="text-sm font-semibold text-[#E8F5F2]">{risk.title}</div>
                       <div className="text-xs text-[#8BA89F] mt-0.5">
                         {risk.category} · Score {risk.score}/25 (P{risk.probability}×I{risk.impact}) · {risk.status}
-                        {risk.due_quarter ? ` · Due ${risk.due_quarter}` : ''}
+                        {risk.due_quarter ? ` · Due ${risk.due_quarter}` : ''} · Project:{' '}
+                        {risk.project_id
+                          ? (projectNameById.get(risk.project_id) ?? `Linked (${risk.project_id.slice(0, 8)}…)`)
+                          : 'Unassigned'}
                       </div>
                     </button>
                     <span
@@ -529,7 +628,7 @@ export function RiskRegisterTab() {
                       type="button"
                       className="btn-ghost text-xs text-red-300 disabled:opacity-50"
                       disabled={deletingId === risk.id}
-                      onClick={() => void handleDelete(risk.id)}
+                      onClick={() => setPendingDelete(risk)}
                     >
                       {deletingId === risk.id ? 'Deleting...' : 'Delete'}
                     </button>
@@ -552,6 +651,20 @@ export function RiskRegisterTab() {
           )}
         </>
       ) : null}
+
+      <ConfirmDeleteDialog
+        open={pendingDelete !== null}
+        itemType="risk"
+        itemName={pendingDelete?.title ?? ''}
+        description="This risk register entry will be permanently removed from your workspace."
+        confirmLabel="Delete risk"
+        busy={deletingId !== null}
+        fallbackFocusRef={addRiskBtnRef}
+        onCancel={() => {
+          if (!deletingId) setPendingDelete(null)
+        }}
+        onConfirm={() => void confirmDelete()}
+      />
     </section>
   )
 }

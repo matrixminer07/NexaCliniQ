@@ -41,9 +41,9 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set) => ({
-  currentTab: 'compare',
+  currentTab: 'executive-summary',
   setCurrentTab: (tab) => set({ currentTab: tab }),
-  sidebarOpen: true,
+  sidebarOpen: false,
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   compoundName: 'Compound A',
   setCompoundName: (name) => set({ compoundName: name }),
@@ -70,7 +70,8 @@ export const useAppStore = create<AppState>((set) => ({
   setPendingOpenScenarioId: (scenarioId) => set({ pendingOpenScenarioId: scenarioId }),
   resetPrivateState: () =>
     set({
-      currentTab: 'compare',
+      currentTab: 'executive-summary',
+      sidebarOpen: false,
       compoundName: 'Compound A',
       smiles: '',
       therapeuticArea: 'oncology',

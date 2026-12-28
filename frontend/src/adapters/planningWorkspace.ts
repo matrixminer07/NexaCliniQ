@@ -129,6 +129,13 @@ export const reportListItemSchema = z.object({
 
 export type ReportListItem = z.infer<typeof reportListItemSchema>
 
+export interface PaginatedReports {
+  items: ReportListItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
 export const workspaceSummaryCountsSchema = z.object({
   projects: z.number().int().min(0),
   scenarios: z.number().int().min(0),
@@ -292,20 +299,24 @@ export function createPlanningWorkspaceAdapter(client: SupabaseClient<Database> 
       const sb = assertClient(client, 'update risk')
       await requireUserId(sb)
       const validated = riskInputSchema.parse(input)
+      const patch: Database['public']['Tables']['risk_register_items']['Update'] = {
+        title: validated.title,
+        category: validated.category,
+        severity: validated.severity,
+        probability: validated.probability,
+        impact: validated.impact,
+        status: validated.status,
+        description: validated.description,
+        mitigation: validated.mitigation,
+        due_quarter: validated.due_quarter,
+      }
+      // Only modify project_id when caller explicitly supplies a UUID or null.
+      if (validated.project_id !== undefined) {
+        patch.project_id = validated.project_id
+      }
       const { data, error } = await sb
         .from('risk_register_items')
-        .update({
-          project_id: validated.project_id ?? null,
-          title: validated.title,
-          category: validated.category,
-          severity: validated.severity,
-          probability: validated.probability,
-          impact: validated.impact,
-          status: validated.status,
-          description: validated.description,
-          mitigation: validated.mitigation,
-          due_quarter: validated.due_quarter,
-        })
+        .update(patch)
         .eq('id', id)
         .select('id, owner_id, project_id, title, category, severity, probability, impact, score, status, description, mitigation, due_quarter, created_at, updated_at')
         .single()
@@ -364,21 +375,25 @@ export function createPlanningWorkspaceAdapter(client: SupabaseClient<Database> 
       const sb = assertClient(client, 'update roadmap milestone')
       await requireUserId(sb)
       const validated = roadmapMilestoneInputSchema.parse(input)
+      const patch: Database['public']['Tables']['roadmap_milestones']['Update'] = {
+        phase_name: validated.phase_name,
+        phase_years: validated.phase_years,
+        phase_color: validated.phase_color,
+        budget_musd: validated.budget_musd,
+        year: validated.year,
+        quarter: validated.quarter,
+        title: validated.title,
+        description: validated.description,
+        kpi: validated.kpi,
+        status: validated.status,
+      }
+      // Only modify project_id when caller explicitly supplies a UUID or null.
+      if (validated.project_id !== undefined) {
+        patch.project_id = validated.project_id
+      }
       const { data, error } = await sb
         .from('roadmap_milestones')
-        .update({
-          project_id: validated.project_id ?? null,
-          phase_name: validated.phase_name,
-          phase_years: validated.phase_years,
-          phase_color: validated.phase_color,
-          budget_musd: validated.budget_musd,
-          year: validated.year,
-          quarter: validated.quarter,
-          title: validated.title,
-          description: validated.description,
-          kpi: validated.kpi,
-          status: validated.status,
-        })
+        .update(patch)
         .eq('id', id)
         .select('id, owner_id, project_id, phase_name, phase_years, phase_color, budget_musd, year, quarter, title, description, kpi, status, created_at, updated_at')
         .single()
@@ -448,16 +463,35 @@ export function createPlanningWorkspaceAdapter(client: SupabaseClient<Database> 
     },
 
     // ── Saved Private Reports ─────────────────────────────────────────────────
-    async listMyReports(): Promise<ReportListItem[]> {
+    async listMyReportsPage(options: { page?: number; pageSize?: number } = {}): Promise<PaginatedReports> {
       const sb = assertClient(client, 'list saved reports')
       await requireUserId(sb)
-      const { data, error } = await sb
+      const page = Math.max(1, options.page ?? 1)
+      const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 25))
+      const from = (page - 1) * pageSize
+      const to = from + pageSize - 1
+      const { data, error, count } = await sb
         .from('report_metadata')
-        .select('id, project_id, scenario_id, title, report_type, storage_path, mime_type, byte_size, sha256_checksum, created_at')
+        .select(
+          'id, project_id, scenario_id, title, report_type, storage_path, mime_type, byte_size, sha256_checksum, created_at',
+          { count: 'exact' }
+        )
         .order('created_at', { ascending: false })
-        .limit(100)
+        .order('id', { ascending: false })
+        .range(from, to)
       if (error) throw mapError(error, 'Failed to load saved reports.')
-      return z.array(reportListItemSchema).parse(data ?? [])
+      const items = z.array(reportListItemSchema).parse(data ?? [])
+      return {
+        items,
+        total: count ?? items.length,
+        page,
+        pageSize,
+      }
+    },
+
+    async listMyReports(): Promise<ReportListItem[]> {
+      const res = await this.listMyReportsPage({ page: 1, pageSize: 50 })
+      return res.items
     },
 
     async downloadPrivateReport(params: {

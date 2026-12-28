@@ -93,10 +93,11 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     await harness.attachToContext(context)
 
     await signInViaLoginPage(page, ISOLATED_RESEARCHER)
-    const dashboardUrlBefore = page.url()
 
     // 1. Financial Planning CSV export with formula payload in analyst note
     await openSidebarTab(page, 'Financial Planning')
+    await expect(page).toHaveURL(/\/app\?tab=financial-planning$/)
+    const financialPlanningUrl = page.url()
     const revRowCsv = page.locator('tbody tr', { hasText: 'Phase II Biologic NPV Case 3' }).first()
     await expect(revRowCsv).toBeVisible()
     await revRowCsv.getByRole('button', { name: 'Open', exact: true }).click()
@@ -129,7 +130,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     expect(fpPayload.content).not.toMatch(/(^|,)"?=SUM\(A1:A10\)/m)
 
     // Dashboard stays open, URL unchanged, no unexpected new tab, no signed URL requests
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(financialPlanningUrl)
     expect(context.pages().length).toBe(1)
     await expect(page.getByText('NexaCliniQ Workspace')).toBeVisible()
     await expect(page.getByRole('status')).toContainText(/CSV report/i)
@@ -138,6 +139,8 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
 
     // 2. History & Reports CSV download + duplicate-click prevention
     await openSidebarTab(page, 'History & Reports')
+    await expect(page).toHaveURL(/\/app\?tab=history$/)
+    const historyUrl = page.url()
     await expect(page.getByRole('heading', { name: 'History & Reports' })).toBeVisible()
 
     const csvRow = page.locator('tbody tr', { hasText: 'Phase II Biologic NPV Case 3 (rev 1) — CSV' }).first()
@@ -171,7 +174,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     expect(historyPayload.content).toContain('4.13')
     expect(historyPayload.content).toContain("'=SUM(A1:A10)")
 
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(historyUrl)
     expect(context.pages().length).toBe(1)
     await expect(page.getByRole('heading', { name: 'History & Reports' })).toBeVisible()
     await expect(page.getByRole('status')).toContainText(/Verified download.*saved/i)
@@ -187,10 +190,11 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     await harness.attachToContext(context)
 
     await signInViaLoginPage(page, ISOLATED_RESEARCHER)
-    const dashboardUrlBefore = page.url()
 
     // 1. Financial Planning JSON export (Critical Task 1 regression)
     await openSidebarTab(page, 'Financial Planning')
+    await expect(page).toHaveURL(/\/app\?tab=financial-planning$/)
+    const financialPlanningUrl = page.url()
     const revRowJson = page.locator('tbody tr', { hasText: 'Phase II Biologic NPV Case 3' }).first()
     await expect(revRowJson).toBeVisible()
     await revRowJson.getByRole('button', { name: 'Open', exact: true }).click()
@@ -212,7 +216,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     expect(parsedFpJson.provenance.scenario_name).toBe('Phase II Biologic NPV Case 3')
 
     // Critical Task 1 assertions: NEVER navigate away, NEVER open raw JSON in tab, NEVER spawn extra tabs
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(financialPlanningUrl)
     expect(context.pages().length).toBe(1)
     await expect(page.getByText('NexaCliniQ Workspace', { exact: true })).toBeVisible()
     await expect(page.locator('aside')).toBeVisible()
@@ -222,6 +226,8 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
 
     // 2. History & Reports JSON download
     await openSidebarTab(page, 'History & Reports')
+    await expect(page).toHaveURL(/\/app\?tab=history$/)
+    const historyUrl = page.url()
     await expect(page.getByRole('heading', { name: 'History & Reports' })).toBeVisible()
 
     const jsonRow = page
@@ -243,7 +249,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     expect(parsedHistoryJson.provenance.report_schema_version).toBe('1.0.0')
     expect(parsedHistoryJson.results.npv).toBe(4.13)
 
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(historyUrl)
     expect(context.pages().length).toBe(1)
     await expect(page.getByRole('heading', { name: 'History & Reports' })).toBeVisible()
     expect(await page.locator('body').innerText()).not.toContain('"report_schema_version"')
@@ -261,7 +267,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     await expect(page.getByRole('alert')).toBeVisible()
     await expect(page.getByRole('alert')).toContainText(/integrity|checksum/i)
     expect(unexpectedDownloadCount).toBe(0)
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(historyUrl)
 
     // 4. Unauthorized storage response must block browser download and display visible error
     harness.state.faults.unauthorizedNextStorageDownload = true
@@ -269,7 +275,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     await expect(page.getByRole('alert')).toBeVisible()
     await expect(page.getByRole('alert')).toContainText(/session|sign in|unauthorized|permission|expired|access/i)
     expect(unexpectedDownloadCount).toBe(0)
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(historyUrl)
 
     page.off('download', countUnexpected)
 
@@ -280,7 +286,7 @@ test.describe('MODE A (Isolated) — Private Report Downloads (TEST 13–14)', (
     ])
     const retryPayload = await readDownloadPayload(retryDownload)
     expect(JSON.parse(retryPayload.content).results.npv).toBe(4.13)
-    expect(page.url()).toBe(dashboardUrlBefore)
+    expect(page.url()).toBe(historyUrl)
     expect(context.pages().length).toBe(1)
     expect(harness.state.metrics.signedUrlRequests).toBe(0)
   })

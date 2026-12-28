@@ -203,6 +203,47 @@ export interface PaginatedRevisions {
   pageSize: number
 }
 
+export const scenarioLatestRevisionRowSchema = z.object({
+  scenario_id: z.string().uuid(),
+  owner_id: z.string().uuid(),
+  project_id: z.string().uuid(),
+  name: z.string(),
+  description: z.string(),
+  status: z.enum(['active', 'archived']),
+  current_revision_num: z.number().int().min(0),
+  created_at: z.string(),
+  updated_at: z.string(),
+  archived_at: z.string().nullable(),
+  latest_revision_id: z.string().uuid().nullable(),
+  latest_inputs: z.record(z.string(), z.unknown()).nullable(),
+  latest_outputs: z.record(z.string(), z.unknown()).nullable(),
+  latest_change_summary: z.string().nullable(),
+  latest_revision_created_at: z.string().nullable(),
+})
+
+export interface ActiveScenarioSummary {
+  scenario_id: string
+  project_id: string
+  project_name: string
+  name: string
+  description: string
+  status: 'active' | 'archived'
+  current_revision_num: number
+  updated_at: string
+  latest_revision_id: string | null
+  latest_revision_created_at: string | null
+  method: FinancialMethod | null
+  currency: SupportedCurrency | null
+  npv: number | null
+}
+
+export interface PaginatedActiveScenarios {
+  items: ActiveScenarioSummary[]
+  total: number
+  page: number
+  pageSize: number
+}
+
 export function formatCurrencyAmount(value: number, currency: SupportedCurrency): string {
   const decimals = CURRENCY_DECIMALS[currency]
   const normalized = Object.is(value, -0) || value === 0 ? 0 : value
@@ -518,6 +559,7 @@ export function createFinancialPlanningAdapter(client: SupabaseClient<Database> 
         .from('financial_revision_history_v')
         .select('*', { count: 'exact' })
         .order('created_at', { ascending: false })
+        .order('revision_id', { ascending: false })
 
       if (filters.projectId) {
         query = query.eq('project_id', filters.projectId)
@@ -554,6 +596,82 @@ export function createFinancialPlanningAdapter(client: SupabaseClient<Database> 
       return {
         items,
         total: count ?? items.length,
+        page,
+        pageSize,
+      }
+    },
+
+    async listActiveScenariosPage(options: {
+      page?: number
+      pageSize?: number
+      search?: string
+      status?: 'active' | 'archived' | 'all'
+    } = {}): Promise<PaginatedActiveScenarios> {
+      const sb = assertClient(client, 'list active scenarios')
+      await requireVerifiedSessionUserId(sb)
+
+      const page = Math.max(1, options.page ?? 1)
+      const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 20))
+      const from = (page - 1) * pageSize
+      const to = from + pageSize - 1
+      const statusFilter = options.status ?? 'active'
+
+      let query = sb
+        .from('scenario_latest_revision_v')
+        .select('*', { count: 'exact' })
+        .order('updated_at', { ascending: false })
+        .order('scenario_id', { ascending: false })
+
+      if (statusFilter !== 'all') {
+        query = query.eq('status', statusFilter)
+      }
+      if (options.search && options.search.trim()) {
+        const term = options.search.trim().replace(/[%_,]/g, '')
+        if (term) {
+          query = query.or(`name.ilike.%${term}%,description.ilike.%${term}%`)
+        }
+      }
+
+      const [viewRes, projectRows] = await Promise.all([
+        query.range(from, to),
+        sb
+          .from('projects')
+          .select('id, name')
+          .order('updated_at', { ascending: false }),
+      ])
+
+      if (viewRes.error) throw mapSupabaseDbError(viewRes.error, 'Failed to load saved scenarios.')
+      const projectNameById = new Map<string, string>()
+      if (!projectRows.error && Array.isArray(projectRows.data)) {
+        for (const p of projectRows.data) {
+          projectNameById.set(p.id, p.name)
+        }
+      }
+
+      const items: ActiveScenarioSummary[] = (viewRes.data ?? []).map((raw) => {
+        const row = scenarioLatestRevisionRowSchema.parse(raw)
+        const parsedOut = row.latest_outputs ? npvOutputSchema.safeParse(row.latest_outputs) : null
+        const out = parsedOut?.success ? parsedOut.data : null
+        return {
+          scenario_id: row.scenario_id,
+          project_id: row.project_id,
+          project_name: projectNameById.get(row.project_id) ?? 'Unknown project',
+          name: row.name,
+          description: row.description,
+          status: row.status,
+          current_revision_num: row.current_revision_num,
+          updated_at: row.updated_at,
+          latest_revision_id: row.latest_revision_id,
+          latest_revision_created_at: row.latest_revision_created_at,
+          method: out?.method ?? null,
+          currency: out?.currency ?? null,
+          npv: out?.npv ?? null,
+        }
+      })
+
+      return {
+        items,
+        total: viewRes.count ?? items.length,
         page,
         pageSize,
       }

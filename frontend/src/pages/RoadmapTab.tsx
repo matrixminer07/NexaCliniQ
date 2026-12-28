@@ -4,6 +4,7 @@ import { Card, Typography } from 'antd'
 import { supabase } from '@/lib/supabaseClient'
 import {
   AdapterError,
+  createFinancialPlanningAdapter,
   createIdempotencyKey,
   createInitialLoadState,
   createPlanningWorkspaceAdapter,
@@ -13,8 +14,10 @@ import {
   type LoadState,
   type MilestoneQuarter,
   type MilestoneStatus,
+  type ProjectRecord,
   type RoadmapMilestoneRecord,
 } from '@/adapters'
+import { ConfirmDeleteDialog } from '@/components/ConfirmDeleteDialog'
 import { DataStateBanner } from '@/components/DataStateBanner'
 import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
 
@@ -22,6 +25,7 @@ const QUARTERS: MilestoneQuarter[] = ['Q1', 'Q2', 'Q3', 'Q4']
 const STATUSES: MilestoneStatus[] = ['Planned', 'In Progress', 'Completed', 'Delayed']
 
 type FormState = {
+  project_id: string
   phase_name: string
   phase_years: string
   phase_color: string
@@ -35,6 +39,7 @@ type FormState = {
 }
 
 const EMPTY_FORM: FormState = {
+  project_id: '',
   phase_name: 'Foundation',
   phase_years: 'Y1',
   phase_color: '#2563EB',
@@ -50,23 +55,41 @@ const EMPTY_FORM: FormState = {
 export function RoadmapTab() {
   const navigate = useNavigate()
   const adapter = useMemo(() => createPlanningWorkspaceAdapter(supabase), [])
+  const financialAdapter = useMemo(() => createFinancialPlanningAdapter(supabase), [])
   const [state, setState] = useState<LoadState<RoadmapMilestoneRecord[]>>(() =>
     createInitialLoadState<RoadmapMilestoneRecord[]>()
   )
+  const [projects, setProjects] = useState<ProjectRecord[]>([])
+  const [projectsError, setProjectsError] = useState<string | null>(null)
   const [filterYear, setFilterYear] = useState(0)
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingOriginalProjectId, setEditingOriginalProjectId] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<RoadmapMilestoneRecord | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const latestRef = useRef<{ data: RoadmapMilestoneRecord[]; updatedAt: number } | null>(null)
+  const addMilestoneBtnRef = useRef<HTMLButtonElement | null>(null)
 
   const load = useCallback(async () => {
     setState((prev) => ({ ...prev, status: 'loading', error: null }))
     try {
-      const items = await adapter.listMilestones()
+      const [items, projectResult] = await Promise.all([
+        adapter.listMilestones(),
+        financialAdapter
+          .listProjects(false)
+          .then((list) => ({ ok: true as const, list }))
+          .catch((err) => ({ ok: false as const, err })),
+      ])
+      if (projectResult.ok) {
+        setProjects(projectResult.list)
+        setProjectsError(null)
+      } else {
+        setProjectsError(formatUserError(projectResult.err, 'Project list unavailable; existing project links are still preserved on edit.'))
+      }
       const now = Date.now()
       latestRef.current = { data: items, updatedAt: now }
       setState({
@@ -95,11 +118,17 @@ export function RoadmapTab() {
       }
       setState({ status: 'error', data: null, error: adapterError, lastUpdatedAt: null })
     }
-  }, [adapter])
+  }, [adapter, financialAdapter])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const p of projects) map.set(p.id, p.name)
+    return map
+  }, [projects])
 
   const allItems = useMemo(() => state.data ?? [], [state.data])
 
@@ -131,6 +160,7 @@ export function RoadmapTab() {
 
   const startCreate = () => {
     setEditingId(null)
+    setEditingOriginalProjectId(null)
     setForm(EMPTY_FORM)
     setActionError(null)
     setActionSuccess(null)
@@ -139,7 +169,9 @@ export function RoadmapTab() {
 
   const startEdit = (item: RoadmapMilestoneRecord) => {
     setEditingId(item.id)
+    setEditingOriginalProjectId(item.project_id)
     setForm({
+      project_id: item.project_id ?? '',
       phase_name: item.phase_name,
       phase_years: item.phase_years,
       phase_color: item.phase_color,
@@ -162,7 +194,9 @@ export function RoadmapTab() {
     setActionError(null)
     setActionSuccess(null)
 
+    const selectedProjectId = form.project_id.trim() ? form.project_id.trim() : null
     const parsed = roadmapMilestoneInputSchema.safeParse({
+      project_id: selectedProjectId,
       phase_name: form.phase_name,
       phase_years: form.phase_years,
       phase_color: form.phase_color,
@@ -183,7 +217,11 @@ export function RoadmapTab() {
     setSaving(true)
     try {
       if (editingId) {
-        await adapter.updateMilestone(editingId, parsed.data)
+        const updatePayload =
+          selectedProjectId === editingOriginalProjectId
+            ? { ...parsed.data, project_id: undefined }
+            : parsed.data
+        await adapter.updateMilestone(editingId, updatePayload)
         setActionSuccess('Milestone updated and persisted.')
       } else {
         await adapter.createMilestone(parsed.data, createIdempotencyKey('mile'))
@@ -191,6 +229,7 @@ export function RoadmapTab() {
       }
       setShowForm(false)
       setEditingId(null)
+      setEditingOriginalProjectId(null)
       setForm(EMPTY_FORM)
       await load()
     } catch (error) {
@@ -200,17 +239,20 @@ export function RoadmapTab() {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (deletingId) return
+  const confirmDelete = async () => {
+    if (!pendingDelete || deletingId) return
+    const target = pendingDelete
     setActionError(null)
     setActionSuccess(null)
-    setDeletingId(id)
+    setDeletingId(target.id)
     try {
-      await adapter.deleteMilestone(id)
+      await adapter.deleteMilestone(target.id)
       setActionSuccess('Milestone removed.')
+      setPendingDelete(null)
       await load()
     } catch (error) {
       setActionError(formatUserError(error, 'Failed to delete milestone.'))
+      setPendingDelete(null)
     } finally {
       setDeletingId(null)
     }
@@ -227,7 +269,7 @@ export function RoadmapTab() {
             </Typography.Paragraph>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" className="btn-primary text-xs px-3 py-1.5" onClick={startCreate}>
+            <button ref={addMilestoneBtnRef} type="button" className="btn-primary text-xs px-3 py-1.5" onClick={startCreate}>
               + Add Milestone
             </button>
             <button
@@ -264,11 +306,18 @@ export function RoadmapTab() {
               onClick={() => {
                 setShowForm(false)
                 setEditingId(null)
+                setEditingOriginalProjectId(null)
+                setForm(EMPTY_FORM)
               }}
             >
               Cancel
             </button>
           </div>
+          {projectsError ? (
+            <div role="status" className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+              {projectsError}
+            </div>
+          ) : null}
           <div className="grid gap-3 md:grid-cols-3">
             <label className="space-y-1 md:col-span-2">
               <span className="text-xs text-ink-secondary">Milestone title *</span>
@@ -293,6 +342,27 @@ export function RoadmapTab() {
                 ))}
               </select>
             </label>
+            <label className="space-y-1 md:col-span-3">
+              <span className="text-xs text-ink-secondary">Project association</span>
+              <select
+                aria-label="Milestone project"
+                className="input"
+                value={form.project_id}
+                onChange={(e) => setForm((prev) => ({ ...prev, project_id: e.target.value }))}
+              >
+                <option value="">Unassigned (no project)</option>
+                {editingOriginalProjectId && !projectNameById.has(editingOriginalProjectId) ? (
+                  <option value={editingOriginalProjectId}>
+                    Preserved project ({editingOriginalProjectId.slice(0, 8)}… — archived or unavailable)
+                  </option>
+                ) : null}
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="space-y-1">
               <span className="text-xs text-ink-secondary">Phase name *</span>
               <input
@@ -314,7 +384,7 @@ export function RoadmapTab() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-xs text-ink-secondary">Budget ($M)</span>
+              <span className="text-xs text-ink-secondary">Budget (USD $M)</span>
               <input
                 type="number"
                 min={0}
@@ -408,7 +478,7 @@ export function RoadmapTab() {
               <div key={phase.name} className="card-p" style={{ borderColor: `${phase.color}55` }}>
                 <div className="text-xs uppercase tracking-[0.12em] text-ink-secondary">{phase.years}</div>
                 <div className="text-sm font-semibold" style={{ color: phase.color }}>{phase.name}</div>
-                <div className="text-sm text-ink-secondary">${phase.budget.toFixed(1)}M · {phase.count} items</div>
+                <div className="text-sm text-ink-secondary">${phase.budget.toFixed(1)}M USD · {phase.count} items</div>
               </div>
             ))}
           </div>
@@ -434,7 +504,12 @@ export function RoadmapTab() {
             <h3 className="font-display text-base mb-4">Timeline</h3>
             <div className="space-y-4 border-l-2 border-[#2563EB] pl-4">
               {milestones.length === 0 ? (
-                <div className="text-sm text-ink-secondary">No milestones match the selected year filter.</div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-secondary">
+                  <span>No milestones match the selected year filter.</span>
+                  <button type="button" className="btn-ghost text-xs" onClick={() => setFilterYear(0)}>
+                    Show all years
+                  </button>
+                </div>
               ) : (
                 milestones.map((milestone) => (
                   <div key={milestone.id} className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-3">
@@ -446,7 +521,10 @@ export function RoadmapTab() {
                       <div>
                         <div className="text-[14px] font-medium text-ink-primary">{milestone.title}</div>
                         <div className="text-xs text-ink-tertiary mt-0.5">
-                          Status: {milestone.status} · Budget: ${milestone.budget_musd.toFixed(1)}M
+                          Status: {milestone.status} · Budget: ${milestone.budget_musd.toFixed(1)}M USD · Project:{' '}
+                          {milestone.project_id
+                            ? (projectNameById.get(milestone.project_id) ?? `Linked (${milestone.project_id.slice(0, 8)}…)`)
+                            : 'Unassigned'}
                         </div>
                         {milestone.description ? (
                           <div className="text-[13px] text-ink-secondary mt-1">{milestone.description}</div>
@@ -464,7 +542,7 @@ export function RoadmapTab() {
                         type="button"
                         className="btn-ghost text-xs text-red-300 disabled:opacity-50"
                         disabled={deletingId === milestone.id}
-                        onClick={() => void handleDelete(milestone.id)}
+                        onClick={() => setPendingDelete(milestone)}
                       >
                         {deletingId === milestone.id ? 'Deleting...' : 'Delete'}
                       </button>
@@ -476,6 +554,20 @@ export function RoadmapTab() {
           </Card>
         </>
       ) : null}
+
+      <ConfirmDeleteDialog
+        open={pendingDelete !== null}
+        itemType="milestone"
+        itemName={pendingDelete?.title ?? ''}
+        description="This roadmap milestone will be permanently removed from your workspace."
+        confirmLabel="Delete milestone"
+        busy={deletingId !== null}
+        fallbackFocusRef={addMilestoneBtnRef}
+        onCancel={() => {
+          if (!deletingId) setPendingDelete(null)
+        }}
+        onConfirm={() => void confirmDelete()}
+      />
     </section>
   )
 }

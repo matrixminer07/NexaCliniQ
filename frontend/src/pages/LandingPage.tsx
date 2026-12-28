@@ -5,6 +5,7 @@ import { loadSlim } from '@tsparticles/slim'
 import { Link } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { api, type AnalysisResponse, type StrategyFeedOption } from '@/services/api'
+import { NpvInteractiveExample } from '@/components/landing/NpvInteractiveExample'
 
 type StrategyFilter = 'all' | 'ai-first' | 'hybrid' | 'traditional'
 
@@ -37,23 +38,6 @@ const workflowSteps = [
     title: 'Compare and export',
     description:
       'Compare up to four financial revisions side by side, log project risks or milestones, and download verified CSV or JSON reports.',
-  },
-]
-
-const workedExampleRows = [
-  {
-    revision: 'Baseline (v1)',
-    initialOutlay: '$100.00',
-    discountRate: '10%',
-    yearOneInflow: '$110.00',
-    npv: '$0.00',
-  },
-  {
-    revision: 'Revised inflow (v2)',
-    initialOutlay: '$100.00',
-    discountRate: '10%',
-    yearOneInflow: '$121.00',
-    npv: '$10.00',
   },
 ]
 
@@ -464,60 +448,7 @@ export function LandingPage() {
           </div>
         </section>
 
-        <section id="example" className="scroll-mt-24 max-w-6xl mx-auto px-6 py-20 sm:py-24">
-          <div className="grid lg:grid-cols-12 gap-10 items-start">
-            <div className="lg:col-span-5 min-w-0">
-              <p className="text-xs uppercase tracking-[0.22em] text-[#00c2ff]">Illustrative example · USD</p>
-              <h2 className="mt-3 font-display text-3xl sm:text-4xl">See how a revision changes NPV</h2>
-              <p className="mt-4 text-[#b7cde2] leading-relaxed">
-                Start with a $100 initial outlay and a 10% annual discount rate. A $110 inflow at the end of year one
-                produces $0.00 NPV; changing only that inflow to $121 produces $10.00 NPV.
-              </p>
-              <p className="mt-4 text-sm leading-relaxed text-[#d6e5f3]">
-                Increasing the year-one inflow by $11 raises NPV by exactly $10.00 because discounting $11 at 10%
-                divides it by 1.10.
-              </p>
-              <p className="mt-5 text-xs text-[#9cb6cf]">
-                Illustrative example only — kept separate from your private account data and saved workspace revisions.
-              </p>
-            </div>
-
-            <div className="lg:col-span-7 min-w-0 pn-glass rounded-2xl p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[rgba(255,255,255,0.08)]">
-                <span className="text-sm font-semibold text-white">Simple Annual NPV Comparison</span>
-                <span className="rounded-full border border-[rgba(0,194,255,0.35)] bg-[rgba(0,194,255,0.1)] px-3 py-1 text-xs font-medium text-[#9ddff6]">
-                  Illustrative example · USD
-                </span>
-              </div>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[460px] text-left text-sm tabular-nums">
-                  <thead>
-                    <tr className="border-b border-[rgba(255,255,255,0.08)] text-xs uppercase tracking-[0.14em] text-[#9cb6cf]">
-                      <th scope="col" className="py-3 pr-4 font-medium">Scenario</th>
-                      <th scope="col" className="py-3 px-3 font-medium text-right">Initial outlay</th>
-                      <th scope="col" className="py-3 px-3 font-medium text-right">Discount rate</th>
-                      <th scope="col" className="py-3 px-3 font-medium text-right">Year 1 inflow</th>
-                      <th scope="col" className="py-3 pl-3 font-medium text-right">NPV</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {workedExampleRows.map((row) => (
-                      <tr key={row.revision} className="border-b last:border-b-0 border-[rgba(255,255,255,0.08)]">
-                        <th scope="row" className="py-4 pr-4 font-medium text-white whitespace-nowrap">
-                          {row.revision}
-                        </th>
-                        <td className="py-4 px-3 text-right text-[#c8daea]">{row.initialOutlay}</td>
-                        <td className="py-4 px-3 text-right text-[#c8daea]">{row.discountRate}</td>
-                        <td className="py-4 px-3 text-right text-[#c8daea]">{row.yearOneInflow}</td>
-                        <td className="py-4 pl-3 text-right font-mono font-semibold text-[#00c2ff]">{row.npv}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </section>
+        <NpvInteractiveExample />
 
         <section
           id="workspace"

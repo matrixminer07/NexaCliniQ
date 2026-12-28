@@ -47,7 +47,7 @@ Every command below has been verified directly against `/package.json`:
 | `npm run typecheck` | `npm --workspace=frontend run typecheck` (`tsc --noEmit`) | Verifies TypeScript types across `frontend/`. |
 | `npm run lint` | `npm --workspace=frontend run lint` (`eslint .`) | Runs ESLint across `frontend/`. |
 | `npm run build` | `npm --workspace=frontend run build` (`vite build`) | Builds the production Vite bundle into `frontend/dist/`. |
-| `npm test` | Runs `test:adapters`, `test:supabase`, `test:auth`, `test:financial`, `test:landing`, `test:wiring` | Executes all 6 root Node test files in `tests/`. |
+| `npm test` | Runs `test:adapters`, `test:supabase`, `test:auth`, `test:financial`, `test:landing`, `test:npv-demo`, `test:wiring` | Executes all 7 root Node test files in `tests/`. |
 | `npm test --workspace=node-backend` | `node --test` inside `node-backend/` | Executes `node-backend/test/api.test.js` and `production-guards.test.js`. |
 | `npm run test:financial` | `node --test tests/financial-planning.test.mjs` | Runs the 14 financial NPV, revision, concurrency, CSV/JSON, and private Blob download regression tests. |
 | `npm run test:wiring` | `node --test tests/feature-wiring.test.mjs` | Runs the 9 UI-to-adapter wiring, security, honest availability, and Phase 3 identity tests. |
@@ -103,17 +103,25 @@ npm run test:e2e:report
 - **What `MODE A` verifies:** Frontend routing, validation, state transitions, error recovery, duplicate-click guards, CSV formula neutralization, SHA-256 verification, same-origin Blob downloads (zero navigation / zero signed URLs), responsive layouts across 4 viewports, and landing video + reduced-motion behavior.
 - **What `MODE A` does NOT verify:** Real Supabase Auth token issuance, real PostgreSQL `NUMERIC` RPC execution, real RLS SQL policy enforcement, real Supabase Storage bucket ACLs, real Vercel routing/CDN headers, or real SMTP email delivery. **Never cite `MODE A` passes as live production verification.**
 
-### Latest Verified Local Execution Baseline (Phase 3 Content Cleanup)
+### Latest Verified Local Execution Baseline (Phase 6D)
 
-Following dependency maintenance (`npm audit --omit=dev`: `0` vulnerabilities), Phase 2B–2D live-test hardening, and Phase 3 public content cleanup & optional-service gating, local non-mutating verification covers:
+Local non-mutating verification covers (skipped tests are **not** counted as passes; live tests are **not** executed):
 
 - `npm run typecheck`, `npm run lint`, `npm run build`: **all pass (exit 0)**.
-- `npm test`: **49 passed, 0 failed, 0 skipped** (`test:adapters`: 9, `test:supabase`: 10, `test:auth`: 5, `test:financial`: 14, `test:landing`: 2, `test:wiring`: 9; `+3` vs. prior 46 baseline).
-- `npm test --workspace=node-backend`: **20 passed, 0 failed, 0 skipped** (`api.test.js`: 17, `production-guards.test.js`: 3; `+1` vs. prior 19 baseline).
-- `npm run test:e2e`: **24 browser tests passed, 0 failed, 3 intentionally skipped** (`chromium-desktop` runs 22 tests across `TEST 01`–`TEST 19`, including 4 viewport iterations of `TEST 15`, live-helper safety tests `TEST 17`–`TEST 18`, and configured optional-service test `TEST 19` on port `4174`; `chromium-mobile` runs 2 tests — `TEST 15 (390x844)` and `TEST 16` — and intentionally skips the 3 non-`390×844` breakpoints of `TEST 15` already verified on `chromium-desktop`; `+1` vs. prior 23+3 baseline).
-- `PLAYWRIGHT_MODE=live npx --no-install playwright test --project=live-chromium --list`: **exit 0** (discovers 4 opt-in live tests `LIVE-01`, `LIVE-02`, `LIVE-03`, `LIVE-04`; intentionally not executed until authorized with credentials and `E2E_ALLOW_LIVE_WRITES`).
+- `npm test`: **56 passed, 0 failed, 0 skipped** (`test:adapters`: 9, `test:supabase`: 10, `test:auth`: 5, `test:financial`: 17, `test:landing`: 2, `test:npv-demo`: 3, `test:wiring`: 10).
+- `npm test --workspace=node-backend`: **20 passed, 0 failed, 0 skipped** (`api.test.js`: 17, `production-guards.test.js`: 3).
+- `node --test tests/production-verification-gate.test.mjs`: **6 passed, 0 failed, 0 skipped**.
+- `npm run test:e2e`: **31 passed, 0 failed, 3 skipped** (`chromium-desktop` runs `TEST 01`–`TEST 21` plus `6C-01`–`6C-04`; `chromium-mobile` runs `TEST 15 (390x844)`, `TEST 16`, and `TEST 20`, and intentionally skips the 3 non-`390×844` breakpoints of `TEST 15` already verified on `chromium-desktop`).
+- `E2E_ALLOW_LIVE_WRITES=false npm run test:e2e:live -- --list`: **exit 0** (discovers 4 opt-in live tests `LIVE-01`, `LIVE-02`, `LIVE-03`, `LIVE-04`; **not executed** until manually authorized via `.github/workflows/production-verification.yml` and the `production-qa` environment).
 
-### Complete `MODE A` Playwright Test Inventory (`TEST 01`–`TEST 19`)
+### 60-Second Credential-Free Walkthrough
+
+1. Open `/` (or [`https://nexa-clini-q.vercel.app`](https://nexa-clini-q.vercel.app)) and verify the hero renders cleanly (`prefers-reduced-motion` pauses the background video).
+2. Jump to `/#example` (**Illustrative example · USD**).
+3. Change revised Year 1 inflow from `$121.00` to `$110.00` (break-even `$0.00`), then back to `$121.00` (`+$10.00` NPV), or adjust using the slider and arrow keys.
+4. Click **Reset example** to restore default values; confirm zero auth or account writes are required.
+
+### Complete `MODE A` Playwright Test Inventory (`TEST 01`–`TEST 21` & `6C-01`–`6C-04`)
 
 | Test ID | Title | Mode | Spec File | Target Route / Tab | Preconditions / Seeded State | User Actions | Key Assertions | Faults / Edge Cases Covered | Live Parity Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -399,8 +407,8 @@ Verify both **CSV** and **JSON** exports from **both** screens (`Financial Plann
 ### Mandatory Release Criteria (Blocking Production Sign-Off)
 
 1. **Build & Static Quality Green:** `npm ci`, `npm run typecheck`, `npm run lint`, and `npm run build` exit `0` with zero errors.
-2. **All Unit & Security Suites Green:** `npm test` (all 6 root suites: 49/49, including 14/14 financial, 9/9 feature wiring, 9/9 adapters, 2/2 landing) and `npm test --workspace=node-backend` (20/20) exit `0`.
-3. **All Isolated Browser Regression Flows Green:** `npm run test:e2e` passes all `TEST 01`–`TEST 19` across `chromium-desktop` and `chromium-mobile` (`24` passed, `0` failed, `3` intentionally skipped).
+2. **All Unit & Security Suites Green:** `npm test` (all 7 root suites: 56/56, including 17/17 financial, 10/10 feature wiring, 9/9 adapters, 3/3 npv-demo, 2/2 landing), `npm test --workspace=node-backend` (20/20), and `node --test tests/production-verification-gate.test.mjs` (6/6) exit `0`.
+3. **All Isolated Browser Regression Flows Green:** `npm run test:e2e` passes all `TEST 01`–`TEST 21` and `6C-01`–`6C-04` across `chromium-desktop` and `chromium-mobile` (`31` passed, `0` failed, `3` viewport-guarded skips not counted as passes).
 4. **Live Supabase Schema & RLS Verified:** Migrations `001`–`006` applied; `supabase-migrations.yml` read-only audit confirms 19 RLS-enabled tables, 0 `anon` privileges, 4 `security_invoker` views, and private `reports` bucket (`public = false`).
 5. **Live Production Auth & Access Control Verified:** `LIVE-01` passes against the production URL; email verification (`/auth/callback`) and password recovery/reset (`/auth/reset-password`) verified once on the production domain; researcher accounts strictly denied `/admin-site`.
 6. **Live Workspace, Financial NPV & Task 1 Private Blob Downloads Verified:** `LIVE-02` and `LIVE-04` pass against production; all 4 NPV reference cases (`$0.00`, `$10.00`, `$4.13`, `-$20.00`) verified against live PostgreSQL RPC inside a dedicated test project; CSV and JSON exports from **both** `Financial Planning` and `History & Reports` save verified Blobs while keeping `/app` open with zero signed-URL navigation.

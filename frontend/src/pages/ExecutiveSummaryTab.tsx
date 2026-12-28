@@ -13,11 +13,11 @@ import {
 import { DarkTooltip } from '@/components/DarkTooltip'
 import { DataStateBanner } from '@/components/DataStateBanner'
 import { CardSkeleton } from '@/components/skeletons/CardSkeleton'
-import { useAppStore } from '@/store'
+import { useWorkspaceNavigation } from '@/hooks/useWorkspaceNavigation'
 
 export function ExecutiveSummaryTab() {
   const navigate = useNavigate()
-  const setCurrentTab = useAppStore((s) => s.setCurrentTab)
+  const { goToTab } = useWorkspaceNavigation()
   const adapter = useMemo(() => createPlanningWorkspaceAdapter(supabase), [])
   const [state, setState] = useState<LoadState<WorkspaceSummaryCounts>>(() =>
     createInitialLoadState<WorkspaceSummaryCounts>()
@@ -128,8 +128,20 @@ export function ExecutiveSummaryTab() {
       {data ? (
         <>
           {totalRecords === 0 ? (
-            <div className="rounded-xl border border-line bg-surface-1 px-4 py-3 text-xs text-ink-secondary">
-              Your workspace has zero persisted records yet. Legitimate zero counts are shown below — no demo numbers are injected.
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface-1 px-4 py-3.5">
+              <div className="space-y-0.5">
+                <p className="text-sm font-medium text-ink-primary">Get started with your workspace</p>
+                <p className="text-xs text-ink-secondary">
+                  Your account has zero saved records yet. Create your first project and cash-flow scenario in Financial Planning — no demo numbers are injected.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-primary text-xs px-3.5 py-2 shrink-0"
+                onClick={() => goToTab('financial-planning')}
+              >
+                Start in Financial Planning
+              </button>
             </div>
           ) : null}
 
@@ -156,7 +168,7 @@ export function ExecutiveSummaryTab() {
                     <button
                       type="button"
                       className="text-[11px] text-[#00C896] hover:underline"
-                      onClick={() => setCurrentTab(card.tab)}
+                      onClick={() => goToTab(card.tab)}
                     >
                       Open →
                     </button>

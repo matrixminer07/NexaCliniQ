@@ -56,14 +56,15 @@ test('Workspace planning and records tabs use Supabase adapters instead of Expre
 
   const historySrc = read('frontend/src/pages/HistoryTab.tsx')
   assert.match(historySrc, /listRevisions/)
-  assert.match(historySrc, /listMyReports/)
+  assert.match(historySrc, /listMyReportsPage/)
   assert.match(historySrc, /downloadPrivateReport/)
   assert.match(historySrc, /triggerPrivateReportBlobDownload/)
   assert.doesNotMatch(historySrc, /getReportSignedUrl/)
   assert.doesNotMatch(historySrc, /api\.history\(/)
 
   const scenariosSrc = read('frontend/src/pages/ScenariosTab.tsx')
-  assert.match(scenariosSrc, /listRevisions/)
+  assert.match(scenariosSrc, /listActiveScenariosPage/)
+  assert.doesNotMatch(scenariosSrc, /listRevisions\(/)
   assert.match(scenariosSrc, /archiveScenario/)
   assert.match(scenariosSrc, /setPendingOpenScenarioId/)
   assert.doesNotMatch(scenariosSrc, /api\.scenarios\(/)
@@ -172,3 +173,47 @@ test('Product identity removes synthetic NexaCliniQ/NC-201 biotech claims and le
   assert.doesNotMatch(login, /Clinical intelligence platform/i)
 })
 
+test('Workspace navigation defaults to Workspace Summary, enforces allowlisted tab URLs, and confirms destructive deletes', () => {
+  const storeSrc = read('frontend/src/store/index.ts')
+  const tabsSrc = read('frontend/src/lib/workspaceTabs.ts')
+  const sidebarSrc = read('frontend/src/components/Sidebar.tsx')
+  const appSrc = read('frontend/src/App.tsx')
+  const dialogSrc = read('frontend/src/components/ConfirmDeleteDialog.tsx')
+  const riskSrc = read('frontend/src/pages/RiskRegisterTab.tsx')
+  const roadmapSrc = read('frontend/src/pages/RoadmapTab.tsx')
+  const compareSrc = read('frontend/src/pages/CompareTab.tsx')
+
+  // Default tab in store (initial & reset) and URL helper is executive-summary
+  assert.match(storeSrc, /currentTab:\s*'executive-summary'/)
+  assert.match(tabsSrc, /DEFAULT_WORKSPACE_TAB:\s*TabKey\s*=\s*'executive-summary'/)
+  assert.match(tabsSrc, /return '\/app'/)
+  assert.match(appSrc, /DashboardRedirect/)
+
+  // Sidebar groups workspace items first, labels Compare compounds, collapses reference examples, omits admin links
+  assert.match(sidebarSrc, /label:\s*'Compare compounds'/)
+  assert.match(sidebarSrc, /aria-expanded=\{referencesOpen\}/)
+  assert.match(sidebarSrc, /aria-controls="sidebar-reference-nav"/)
+  assert.match(sidebarSrc, /aria-current=\{active \? 'page' : undefined\}/)
+  assert.doesNotMatch(sidebarSrc, /Admin Console|\/admin/)
+
+  // ConfirmDeleteDialog handles alertdialog, Escape, focus return, and busy double-submit guard
+  assert.match(dialogSrc, /role="alertdialog"/)
+  assert.match(dialogSrc, /event\.key === 'Escape'/)
+  assert.match(dialogSrc, /previousFocusRef/)
+  assert.match(dialogSrc, /if \(!busy\) onConfirm\(\)/)
+
+  for (const [label, src] of [
+    ['RiskRegisterTab.tsx', riskSrc],
+    ['RoadmapTab.tsx', roadmapSrc],
+    ['CompareTab.tsx', compareSrc],
+  ]) {
+    assert.match(src, /<ConfirmDeleteDialog/, `${label} must confirm destructive deletes`)
+  }
+
+  // CompareTab includes explicit A/B slider aria-labels, preset note, and numeric values table
+  assert.match(compareSrc, /aria-label=\{labelText\}/)
+  assert.match(compareSrc, /Compound A — \$\{featureLabels\[key\]\}/)
+  assert.match(compareSrc, /Compound B — \$\{featureLabels\[key\]\}/)
+  assert.match(compareSrc, /Starting preset values/)
+  assert.match(compareSrc, /Numeric Values \(A vs B\)/)
+})

@@ -317,8 +317,16 @@ export class IsolatedSupabaseHarness {
     const revNum = params.revisionNumber ?? 1
     const existingScenario = this.state.scenarios.find((s) => s.id === scenarioId)
     if (existingScenario) {
-      existingScenario.current_revision_num = Math.max(Number(existingScenario.current_revision_num), revNum)
+      const maxRev = Math.max(Number(existingScenario.current_revision_num), revNum)
+      existingScenario.current_revision_num = maxRev
       existingScenario.name = params.scenarioName
+      existingScenario.updated_at =
+        !existingScenario.updated_at || String(createdAt) > String(existingScenario.updated_at)
+          ? createdAt
+          : existingScenario.updated_at
+      for (const r of this.state.revisions) {
+        if (r.scenario_id === scenarioId) r.current_revision_num = maxRev
+      }
     } else {
       this.state.scenarios.push({
         id: scenarioId,
@@ -329,6 +337,8 @@ export class IsolatedSupabaseHarness {
         status: 'active',
         current_revision_num: revNum,
         created_at: createdAt,
+        updated_at: createdAt,
+        archived_at: null,
       })
     }
 
@@ -381,6 +391,7 @@ export class IsolatedSupabaseHarness {
     filename: string
     content: string
     omitStorageObject?: boolean
+    createdAt?: string
   }): Record<string, unknown> {
     const bytes = Buffer.from(params.content, 'utf8')
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
@@ -400,7 +411,7 @@ export class IsolatedSupabaseHarness {
       mime_type: params.mimeType,
       byte_size: bytes.byteLength,
       sha256_checksum: sha256,
-      created_at: new Date().toISOString(),
+      created_at: params.createdAt ?? new Date().toISOString(),
     }
     this.state.reports.push(report)
     return report
@@ -981,14 +992,14 @@ export class IsolatedSupabaseHarness {
     for (const [key, val] of url.searchParams.entries()) {
       if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(key)) continue
       if (key === 'or') {
-        // Basic scenario_name / change_summary ilike match
+        // Match requested columns inside PostgREST or=(col1.ilike.%q%,col2.ilike.%q%)
         const m = /ilike\.%([^%]+)%/.exec(val)
         if (m) {
           const needle = m[1].toLowerCase()
-          result = result.filter(
-            (r) =>
-              String(r.scenario_name ?? '').toLowerCase().includes(needle) ||
-              String(r.change_summary ?? '').toLowerCase().includes(needle)
+          const cols = [...val.matchAll(/([a-z_]+)\.ilike\./g)].map((hit) => hit[1])
+          const fields = cols.length > 0 ? cols : ['scenario_name', 'change_summary']
+          result = result.filter((r) =>
+            fields.some((field) => String(r[field] ?? '').toLowerCase().includes(needle))
           )
         }
         continue
@@ -1013,15 +1024,20 @@ export class IsolatedSupabaseHarness {
 
     const orderParam = url.searchParams.get('order')
     if (orderParam) {
-      const firstOrder = orderParam.split(',')[0]
-      const [col, dir] = firstOrder.split('.')
-      const desc = dir === 'desc'
+      const clauses = orderParam.split(',').map((part) => {
+        const [col, dir] = part.split('.')
+        return { col, desc: dir === 'desc' }
+      })
       result.sort((a, b) => {
-        const va = a[col]
-        const vb = b[col]
-        if (va === vb) return 0
-        if (typeof va === 'number' && typeof vb === 'number') return desc ? vb - va : va - vb
-        return desc ? String(vb ?? '').localeCompare(String(va ?? '')) : String(va ?? '').localeCompare(String(vb ?? ''))
+        for (const { col, desc } of clauses) {
+          const va = a[col]
+          const vb = b[col]
+          if (va === vb) continue
+          if (typeof va === 'number' && typeof vb === 'number') return desc ? vb - va : va - vb
+          const cmp = String(vb ?? '').localeCompare(String(va ?? ''))
+          if (cmp !== 0) return desc ? cmp : -cmp
+        }
+        return 0
       })
     }
     return result
@@ -1036,6 +1052,9 @@ export class IsolatedSupabaseHarness {
     const accept = reqHeaders['accept'] || ''
     const isSingleObject = accept.includes('application/vnd.pgrst.object+json')
     const rangeHeader = reqHeaders['range']
+    const reqUrl = new URL(route.request().url())
+    const offsetParam = reqUrl.searchParams.get('offset')
+    const limitParam = reqUrl.searchParams.get('limit')
     const total = rows.length
 
     let sliced = rows
@@ -1047,6 +1066,10 @@ export class IsolatedSupabaseHarness {
         const end = Number(m[2])
         sliced = rows.slice(start, end + 1)
       }
+    } else if (offsetParam !== null || limitParam !== null) {
+      start = offsetParam !== null ? Math.max(0, Number(offsetParam)) : 0
+      const limitVal = limitParam !== null ? Math.max(0, Number(limitParam)) : total
+      sliced = rows.slice(start, start + limitVal)
     }
 
     const contentRange = sliced.length === 0 ? `*/${total}` : `${start}-${start + sliced.length - 1}/${total}`
@@ -1189,6 +1212,38 @@ export class IsolatedSupabaseHarness {
     if (table === 'financial_revision_history_v') {
       const owned = this.state.revisions.filter((r) => r.owner_id === uid)
       await this.fulfillPostgrestSelect(route, this.applyFilters(owned, url), method)
+      return
+    }
+
+    if (table === 'scenario_latest_revision_v') {
+      const ownedScenarios = this.state.scenarios.filter((s) => s.owner_id === uid)
+      const viewRows = ownedScenarios.map((s) => {
+        const matchingRevs = this.state.revisions.filter(
+          (r) =>
+            r.owner_id === uid &&
+            r.scenario_id === s.id &&
+            Number(r.revision_number) === Number(s.current_revision_num)
+        )
+        const latestRev = matchingRevs[matchingRevs.length - 1] ?? null
+        return {
+          scenario_id: s.id,
+          owner_id: s.owner_id,
+          project_id: s.project_id,
+          name: s.name,
+          description: s.description ?? '',
+          status: s.status,
+          current_revision_num: s.current_revision_num,
+          created_at: s.created_at,
+          updated_at: s.updated_at ?? s.created_at,
+          archived_at: s.archived_at ?? null,
+          latest_revision_id: latestRev?.revision_id ?? null,
+          latest_inputs: latestRev?.inputs ?? null,
+          latest_outputs: latestRev?.outputs ?? null,
+          latest_change_summary: latestRev?.change_summary ?? null,
+          latest_revision_created_at: latestRev?.created_at ?? null,
+        }
+      })
+      await this.fulfillPostgrestSelect(route, this.applyFilters(viewRows, url), method)
       return
     }
 

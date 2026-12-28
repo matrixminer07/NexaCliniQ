@@ -224,12 +224,43 @@ export function FinancialPlanningTab() {
 
   // Side-by-side comparison state (max 4 revisions)
   const [compareRevisions, setCompareRevisions] = useState<FinancialRevisionRecord[]>([])
+  const [baselineRevisionId, setBaselineRevisionId] = useState<string | null>(null)
+
+  // Retryable handoff state when opening a scenario from Saved Scenarios fails
+  const [retryOpenScenarioId, setRetryOpenScenarioId] = useState<string | null>(null)
+  const [openingScenario, setOpeningScenario] = useState(false)
+
+  // Unsaved-edit guard for Open / Start new / Reload actions
+  const [savedEditorSnapshot, setSavedEditorSnapshot] = useState<string>(() =>
+    JSON.stringify({
+      activeScenarioId: null,
+      selectedProjectId: '',
+      scenarioName: '',
+      scenarioDescription: '',
+      changeSummary: '',
+      method: 'simple_annual_npv',
+      simpleFields: EMPTY_SIMPLE_FIELDS,
+      legacyFields: EMPTY_LEGACY_FIELDS,
+    })
+  )
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<{
+    label: string
+    run: () => void
+  } | null>(null)
 
   // Double-click / overlapping mutation, download, and scenario-open guards
   const inFlightRef = useRef(false)
   const downloadGuardRef = useRef(createDownloadGuard())
   const mountedRef = useRef(true)
   const openRequestSeqRef = useRef(0)
+  const workspaceRequestSeqRef = useRef(0)
+  const isDirtyRef = useRef(false)
+  const hasHydratedProjectDefaultRef = useRef(false)
+  const retryOpenScenarioIdRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    retryOpenScenarioIdRef.current = retryOpenScenarioId
+  }, [retryOpenScenarioId])
 
   useEffect(() => {
     mountedRef.current = true
@@ -268,6 +299,7 @@ export function FinancialPlanningTab() {
   useEffect(() => {
     if (!isAuthenticated || !user?.id) {
       openRequestSeqRef.current += 1
+      workspaceRequestSeqRef.current += 1
       setProjects([])
       setAllTags([])
       setRevisions([])
@@ -276,14 +308,63 @@ export function FinancialPlanningTab() {
       setSelectedNotes([])
       setSelectedTags([])
       setCompareRevisions([])
+      setBaselineRevisionId(null)
+      setRetryOpenScenarioId(null)
+      setPendingSwitchAction(null)
       setSelectedProjectId('')
       setActiveScenarioId(null)
       setActiveScenarioStatus(null)
       setExpectedRevisionNum(null)
       setViewingHistoricalRevision(null)
+      hasHydratedProjectDefaultRef.current = false
       clearPendingSaveKey()
     }
   }, [clearPendingSaveKey, isAuthenticated, user?.id])
+
+  const currentEditorSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        activeScenarioId,
+        selectedProjectId,
+        scenarioName,
+        scenarioDescription,
+        changeSummary,
+        method,
+        simpleFields,
+        legacyFields,
+      }),
+    [
+      activeScenarioId,
+      changeSummary,
+      legacyFields,
+      method,
+      scenarioDescription,
+      scenarioName,
+      selectedProjectId,
+      simpleFields,
+    ]
+  )
+
+  const isEditorDirty = currentEditorSnapshot !== savedEditorSnapshot
+  useEffect(() => {
+    isDirtyRef.current = isEditorDirty
+  }, [isEditorDirty])
+
+  const captureSnapshot = useCallback(
+    (snap: {
+      activeScenarioId: string | null
+      selectedProjectId: string
+      scenarioName: string
+      scenarioDescription: string
+      changeSummary: string
+      method: FinancialMethod
+      simpleFields: SimpleFormFields
+      legacyFields: LegacyFormFields
+    }) => {
+      setSavedEditorSnapshot(JSON.stringify(snap))
+    },
+    []
+  )
 
   const loadScenarioMeta = useCallback(
     async (scenarioId: string, requestSeq?: number) => {
@@ -302,11 +383,14 @@ export function FinancialPlanningTab() {
   const refreshWorkspace = useCallback(
     async (options?: { targetPage?: number; filters?: FilterState; keepSelectedRevisionId?: string | null }) => {
       if (!configured || !isAuthenticated) return
+      const reqSeq = ++workspaceRequestSeqRef.current
       const nextPage = options?.targetPage ?? page
       const nextFilters = options?.filters ?? appliedFilters
 
       setLoading(true)
-      setLoadError(null)
+      if (!retryOpenScenarioIdRef.current) {
+        setLoadError(null)
+      }
       try {
         const [projectRows, tagRows, historyRes] = await Promise.all([
           adapter.listProjects(false),
@@ -324,6 +408,8 @@ export function FinancialPlanningTab() {
           }),
         ])
 
+        if (!mountedRef.current || workspaceRequestSeqRef.current !== reqSeq) return
+
         setProjects(projectRows)
         setAllTags(tagRows)
         setRevisions(historyRes.items)
@@ -331,8 +417,25 @@ export function FinancialPlanningTab() {
         setPage(historyRes.page)
 
         setSelectedProjectId((prev) => {
-          if (prev && projectRows.some((p) => p.id === prev)) return prev
-          return projectRows[0]?.id ?? ''
+          const next =
+            prev && projectRows.some((p) => p.id === prev)
+              ? prev
+              : projectRows[0]?.id ?? ''
+          // Keep initial default project selection from marking a blank editor dirty.
+          if (!hasHydratedProjectDefaultRef.current && next !== prev) {
+            hasHydratedProjectDefaultRef.current = true
+            captureSnapshot({
+              activeScenarioId: null,
+              selectedProjectId: next,
+              scenarioName: '',
+              scenarioDescription: '',
+              changeSummary: '',
+              method: 'simple_annual_npv',
+              simpleFields: EMPTY_SIMPLE_FIELDS,
+              legacyFields: EMPTY_LEGACY_FIELDS,
+            })
+          }
+          return next
         })
 
         // Refresh compared revisions if present on the fetched page
@@ -351,12 +454,15 @@ export function FinancialPlanningTab() {
           }
         }
       } catch (err) {
+        if (!mountedRef.current || workspaceRequestSeqRef.current !== reqSeq) return
         setLoadError(formatErrorMessage(err, 'Failed to load financial planning workspace.'))
       } finally {
-        setLoading(false)
+        if (mountedRef.current && workspaceRequestSeqRef.current === reqSeq) {
+          setLoading(false)
+        }
       }
     },
-    [adapter, appliedFilters, configured, isAuthenticated, loadScenarioMeta, page]
+    [adapter, appliedFilters, captureSnapshot, configured, isAuthenticated, loadScenarioMeta, page]
   )
 
   useEffect(() => {
@@ -364,10 +470,13 @@ export function FinancialPlanningTab() {
     void refreshWorkspace()
   }, [configured, isAuthenticated, page, appliedFilters, refreshWorkspace])
 
-  const openRevision = useCallback(
+  const commitOpenRevision = useCallback(
     async (rev: FinancialRevisionRecord, inheritedSeq?: number) => {
       const requestSeq = inheritedSeq ?? ++openRequestSeqRef.current
       if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return
+      setPendingSwitchAction(null)
+      setRetryOpenScenarioId(null)
+      setLoadError(null)
       resetSaveMessages()
       clearPendingSaveKey()
       setExportStatus(null)
@@ -386,6 +495,17 @@ export function FinancialPlanningTab() {
       setSelectedRevision(rev)
       setSelectedNotes([])
       setSelectedTags([])
+      hasHydratedProjectDefaultRef.current = true
+      captureSnapshot({
+        activeScenarioId: rev.scenario_id,
+        selectedProjectId: rev.project_id,
+        scenarioName: rev.scenario_name,
+        scenarioDescription: rev.scenario_description,
+        changeSummary: '',
+        method: hydrated.method,
+        simpleFields: hydrated.simple,
+        legacyFields: hydrated.legacy,
+      })
       try {
         await loadScenarioMeta(rev.scenario_id, requestSeq)
       } catch (err) {
@@ -397,15 +517,32 @@ export function FinancialPlanningTab() {
         }
       }
     },
-    [clearPendingSaveKey, loadScenarioMeta, resetSaveMessages]
+    [captureSnapshot, clearPendingSaveKey, loadScenarioMeta, resetSaveMessages]
   )
 
-  useEffect(() => {
-    if (!pendingOpenScenarioId || !configured || !isAuthenticated) return
-    const targetId = pendingOpenScenarioId
-    const requestSeq = ++openRequestSeqRef.current
-    setPendingOpenScenarioId(null)
-    void (async () => {
+  const openRevision = useCallback(
+    async (rev: FinancialRevisionRecord, options?: { inheritedSeq?: number; bypassDirtyGuard?: boolean }) => {
+      if (!options?.bypassDirtyGuard && isDirtyRef.current && activeScenarioId !== rev.scenario_id) {
+        setPendingSwitchAction({
+          label: `open "${rev.scenario_name}" (v${rev.revision_number})`,
+          run: () => {
+            void commitOpenRevision(rev)
+          },
+        })
+        return
+      }
+      await commitOpenRevision(rev, options?.inheritedSeq)
+    },
+    [activeScenarioId, commitOpenRevision]
+  )
+
+  const fetchAndOpenScenarioById = useCallback(
+    async (targetId: string, options?: { bypassDirtyGuard?: boolean }) => {
+      if (!configured || !isAuthenticated) return
+      const requestSeq = ++openRequestSeqRef.current
+      setOpeningScenario(true)
+      setRetryOpenScenarioId(null)
+      setLoadError(null)
       try {
         const res = await adapter.listRevisions({
           scenarioId: targetId,
@@ -414,19 +551,42 @@ export function FinancialPlanningTab() {
           pageSize: 1,
         })
         if (!mountedRef.current || openRequestSeqRef.current !== requestSeq) return
-        if (res.items[0]) {
-          await openRevision(res.items[0], requestSeq)
+        const row = res.items[0]
+        if (!row) {
+          setRetryOpenScenarioId(targetId)
+          setLoadError('No saved revisions were found for the selected scenario.')
+          return
         }
+        await openRevision(row, {
+          inheritedSeq: requestSeq,
+          bypassDirtyGuard: options?.bypassDirtyGuard,
+        })
       } catch (err) {
         if (mountedRef.current && openRequestSeqRef.current === requestSeq) {
+          setRetryOpenScenarioId(targetId)
           setLoadError(formatErrorMessage(err, 'Unable to open selected scenario.'))
         }
+      } finally {
+        if (mountedRef.current && openRequestSeqRef.current === requestSeq) {
+          setOpeningScenario(false)
+        }
       }
-    })()
-  }, [adapter, configured, isAuthenticated, openRevision, pendingOpenScenarioId, setPendingOpenScenarioId])
+    },
+    [adapter, configured, isAuthenticated, openRevision]
+  )
 
-  function handleStartNewScenario() {
+  useEffect(() => {
+    if (!pendingOpenScenarioId || !configured || !isAuthenticated) return
+    const targetId = useAppStore.getState().pendingOpenScenarioId
+    if (!targetId) return
+    setPendingOpenScenarioId(null)
+    void fetchAndOpenScenarioById(targetId)
+  }, [configured, fetchAndOpenScenarioById, isAuthenticated, pendingOpenScenarioId, setPendingOpenScenarioId])
+
+  function commitStartNewScenario() {
     openRequestSeqRef.current += 1
+    setPendingSwitchAction(null)
+    setRetryOpenScenarioId(null)
     resetSaveMessages()
     clearPendingSaveKey()
     setActiveScenarioId(null)
@@ -439,6 +599,27 @@ export function FinancialPlanningTab() {
     setMethod('simple_annual_npv')
     setSimpleFields(EMPTY_SIMPLE_FIELDS)
     setLegacyFields(EMPTY_LEGACY_FIELDS)
+    captureSnapshot({
+      activeScenarioId: null,
+      selectedProjectId,
+      scenarioName: '',
+      scenarioDescription: '',
+      changeSummary: '',
+      method: 'simple_annual_npv',
+      simpleFields: EMPTY_SIMPLE_FIELDS,
+      legacyFields: EMPTY_LEGACY_FIELDS,
+    })
+  }
+
+  function handleStartNewScenario() {
+    if (isEditorDirty) {
+      setPendingSwitchAction({
+        label: 'start a new scenario',
+        run: () => commitStartNewScenario(),
+      })
+      return
+    }
+    commitStartNewScenario()
   }
 
   function handleApplyReferenceExample() {
@@ -620,12 +801,23 @@ export function FinancialPlanningTab() {
 
       if (confirmedRow) {
         const metaSeq = ++openRequestSeqRef.current
+        const hydrated = hydrateFormFromRevision(confirmedRow)
         setSelectedRevision(confirmedRow)
         setActiveScenarioId(confirmedRow.scenario_id)
         setActiveScenarioStatus(confirmedRow.scenario_status)
         setExpectedRevisionNum(confirmedRow.current_revision_num)
         setViewingHistoricalRevision(confirmedRow.revision_number)
         setChangeSummary('')
+        captureSnapshot({
+          activeScenarioId: confirmedRow.scenario_id,
+          selectedProjectId: confirmedRow.project_id,
+          scenarioName: confirmedRow.scenario_name,
+          scenarioDescription: confirmedRow.scenario_description,
+          changeSummary: '',
+          method: hydrated.method,
+          simpleFields: hydrated.simple,
+          legacyFields: hydrated.legacy,
+        })
         await loadScenarioMeta(confirmedRow.scenario_id, metaSeq)
       }
 
@@ -664,7 +856,7 @@ export function FinancialPlanningTab() {
         setFormError('Could not find the latest revision for this scenario.')
         return
       }
-      await openRevision(row)
+      await openRevision(row, { bypassDirtyGuard: true })
       setSaveSuccess(`Reloaded latest committed revision ${row.revision_number}.`)
     } catch (err) {
       setFormError(formatErrorMessage(err, 'Failed to reload latest revision.'))
@@ -694,7 +886,7 @@ export function FinancialPlanningTab() {
       })
       await refreshWorkspace({ targetPage: 1 })
       if (latest.items[0]) {
-        await openRevision(latest.items[0])
+        await openRevision(latest.items[0], { bypassDirtyGuard: true })
       }
       setSaveSuccess(`Duplicated into new active scenario "${newName}" (revision 1).`)
     } catch (err) {
@@ -880,10 +1072,18 @@ export function FinancialPlanningTab() {
   function toggleCompare(rev: FinancialRevisionRecord) {
     setCompareRevisions((prev) => {
       if (prev.some((item) => item.revision_id === rev.revision_id)) {
-        return prev.filter((item) => item.revision_id !== rev.revision_id)
+        const next = prev.filter((item) => item.revision_id !== rev.revision_id)
+        setBaselineRevisionId((curr) =>
+          curr === rev.revision_id ? (next[0]?.revision_id ?? null) : curr
+        )
+        return next
       }
       if (prev.length >= 4) return prev
-      return [...prev, rev]
+      const next = [...prev, rev]
+      if (prev.length === 0) {
+        setBaselineRevisionId(rev.revision_id)
+      }
+      return next
     })
   }
 
@@ -955,9 +1155,66 @@ export function FinancialPlanningTab() {
         </div>
       )}
 
+      {openingScenario && (
+        <div role="status" aria-live="polite" className="rounded-xl border border-blue-400/40 bg-blue-500/10 px-4 py-2.5 text-xs text-blue-100">
+          Opening selected scenario…
+        </div>
+      )}
+
+      {pendingSwitchAction && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 text-xs text-amber-100"
+        >
+          <span>
+            You have unsaved edits in the scenario editor. Discard them to {pendingSwitchAction.label}?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingSwitchAction(null)}
+              className="rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              onClick={() => pendingSwitchAction.run()}
+              className="rounded-lg border border-amber-300/60 bg-amber-500/30 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500/40"
+            >
+              Discard &amp; open
+            </button>
+          </div>
+        </div>
+      )}
+
       {loadError && (
-        <div role="alert" className="rounded-xl border border-red-400/45 bg-red-500/15 px-4 py-3 text-sm text-red-100">
-          {loadError}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-400/45 bg-red-500/15 px-4 py-3 text-sm text-red-100"
+        >
+          <span>{loadError}</span>
+          <div className="flex items-center gap-2">
+            {retryOpenScenarioId ? (
+              <button
+                type="button"
+                disabled={openingScenario}
+                onClick={() => void fetchAndOpenScenarioById(retryOpenScenarioId)}
+                className="rounded-lg border border-red-200/40 bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500/30 disabled:opacity-50"
+              >
+                Retry opening scenario
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void refreshWorkspace()}
+                className="rounded-lg border border-red-200/40 bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500/30 disabled:opacity-50"
+              >
+                Retry
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1053,14 +1310,28 @@ export function FinancialPlanningTab() {
 
       <FinancialComparePanel
         revisions={compareRevisions}
+        baselineRevisionId={baselineRevisionId}
+        onSetBaseline={(revId) => setBaselineRevisionId(revId)}
         onRemove={(revisionId) =>
-          setCompareRevisions((prev) => prev.filter((item) => item.revision_id !== revisionId))
+          setCompareRevisions((prev) => {
+            const next = prev.filter((item) => item.revision_id !== revisionId)
+            setBaselineRevisionId((curr) =>
+              curr === revisionId ? (next[0]?.revision_id ?? null) : curr
+            )
+            return next
+          })
         }
-        onClear={() => setCompareRevisions([])}
+        onClear={() => {
+          setCompareRevisions([])
+          setBaselineRevisionId(null)
+        }}
       />
 
       {/* Filtered paginated revision history */}
-      <section className="space-y-4 rounded-2xl border border-white/10 bg-slate-900/75 p-5">
+      <section
+        id="revision-history-section"
+        className="space-y-4 rounded-2xl border border-white/10 bg-slate-900/75 p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-semibold text-white">Revision History</h3>
@@ -1069,11 +1340,14 @@ export function FinancialPlanningTab() {
               filters. Select up to 4 rows to compare side by side.
             </p>
           </div>
-          {compareRevisions.length > 0 && (
-            <span className="text-xs font-medium text-blue-300">
-              {compareRevisions.length}/4 selected for comparison
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            <a
+              href="#compare-revisions-panel"
+              className="rounded-lg border border-blue-400/35 bg-blue-500/15 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-500/25"
+            >
+              Compare revisions ({compareRevisions.length}/4)
+            </a>
+          </div>
         </div>
 
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">

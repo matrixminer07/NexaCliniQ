@@ -31,7 +31,17 @@ export async function openSidebarTab(page: Page, label: string): Promise<void> {
       await toggleBtn.click()
     }
   }
-  await page.locator('aside').getByRole('button', { name: label, exact: true }).click()
+  const aside = page.locator('aside')
+  if (label.endsWith('(Ref)')) {
+    const refDisclosure = aside.getByRole('button', { name: 'Reference examples', exact: true })
+    if (await refDisclosure.isVisible()) {
+      const expanded = await refDisclosure.getAttribute('aria-expanded')
+      if (expanded !== 'true') {
+        await refDisclosure.click()
+      }
+    }
+  }
+  await aside.getByRole('button', { name: label, exact: true }).click()
 }
 
 /**

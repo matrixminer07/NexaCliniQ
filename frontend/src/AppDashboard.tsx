@@ -1,13 +1,16 @@
-import { Component, Suspense, lazy, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { ConfigProvider } from 'antd'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppStore } from '@/store'
 import { Sidebar } from '@/components/Sidebar'
 import { TabShell } from '@/components/TabShell'
 import { PageErrorBoundary } from '@/components/PageErrorBoundary'
 import { useAuth } from '@/contexts/AuthContext'
+import { DEFAULT_WORKSPACE_TAB, parseWorkspaceTabParam } from '@/lib/workspaceTabs'
 import type { TabKey } from '@/types'
-import { MarketSizingTab } from '@/pages/MarketSizingTab'
-import { RiskRegisterTab } from '@/pages/RiskRegisterTab'
+
+const MarketSizingTab = lazy(() => import('@/pages/MarketSizingTab').then((m) => ({ default: m.MarketSizingTab })))
+const RiskRegisterTab = lazy(() => import('@/pages/RiskRegisterTab').then((m) => ({ default: m.RiskRegisterTab })))
 
 const PredictTab = lazy(() => import('@/pages/PredictTab').then((m) => ({ default: m.PredictTab })))
 const CompareTab = lazy(() => import('@/pages/CompareTab').then((m) => ({ default: m.CompareTab })))
@@ -25,8 +28,8 @@ const FinancialTab = lazy(() => import('@/pages/FinancialTab').then((m) => ({ de
 const FinancialPlanningTab = lazy(() => import('@/pages/FinancialPlanningTab').then((m) => ({ default: m.FinancialPlanningTab })))
 
 const tabTitles: Record<TabKey, string> = {
-  predict: 'Predict',
-  compare: 'Compare',
+  predict: 'Predict (Pending)',
+  compare: 'Compare compounds',
   strategy: 'Strategy (Reference)',
   'market-sizing': 'Market Sizing (Reference)',
   'risk-register': 'Risk Register',
@@ -99,19 +102,56 @@ function getErrorInfo(error: unknown): { message: string; is401: boolean } {
 
 export function AppDashboard() {
   const navigate = useNavigate()
-  const tab = useAppStore((s) => s.currentTab)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const setCurrentTab = useAppStore((s) => s.setCurrentTab)
   const sidebarOpen = useAppStore((s) => s.sidebarOpen)
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen)
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null)
   const { user, role, logout } = useAuth()
   const isAdmin = role === 'admin'
   const [tabError, setTabError] = useState<string | null>(null)
   const [tabError401, setTabError401] = useState(false)
   const [retryTick, setRetryTick] = useState(0)
 
+  const rawTabParam = searchParams.get('tab')
+  const parsedTab = parseWorkspaceTabParam(rawTabParam)
+  const tab: TabKey = parsedTab ?? DEFAULT_WORKSPACE_TAB
+  const searchKey = searchParams.toString()
+
   useEffect(() => {
+    const keys = [...searchParams.keys()]
+    const hasUnexpectedKeys = keys.some((key) => key !== 'tab')
+    const hasInvalidOrDefaultTab =
+      rawTabParam !== null && (parsedTab === null || parsedTab === DEFAULT_WORKSPACE_TAB)
+    const hasDuplicateTab = searchParams.getAll('tab').length > 1
+
+    if (hasUnexpectedKeys || hasInvalidOrDefaultTab || hasDuplicateTab) {
+      if (parsedTab && parsedTab !== DEFAULT_WORKSPACE_TAB) {
+        setSearchParams({ tab: parsedTab }, { replace: true })
+      } else {
+        setSearchParams({}, { replace: true })
+      }
+    }
+  }, [searchKey, searchParams, rawTabParam, parsedTab, setSearchParams])
+
+  useEffect(() => {
+    setCurrentTab(tab)
     setTabError(null)
     setTabError401(false)
-  }, [tab])
+  }, [tab, setCurrentTab])
+
+  useEffect(() => {
+    if (!sidebarOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setSidebarOpen(false)
+        menuButtonRef.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sidebarOpen, setSidebarOpen])
 
   function onRetry() {
     setTabError(null)
@@ -128,6 +168,11 @@ export function AppDashboard() {
   async function onLogout() {
     await logout()
     navigate('/login', { replace: true })
+  }
+
+  function closeMobileSidebar() {
+    setSidebarOpen(false)
+    menuButtonRef.current?.focus()
   }
 
   const page = useMemo<React.ReactNode>(() => {
@@ -165,11 +210,11 @@ export function AppDashboard() {
       case 'financial-planning':
         return <FinancialPlanningTab />
       default:
-        return <PredictTab />
+        return <ExecutiveSummaryTab />
     }
   }, [tab])
 
-  const normalizedTab: TabKey = tabTitles[tab] ? tab : 'predict'
+  const normalizedTab: TabKey = tabTitles[tab] ? tab : DEFAULT_WORKSPACE_TAB
   const title = tabTitles[normalizedTab]
   const content = (
     <TabShell isLoading={false} error={tabError} is401={tabError401} onRetry={onRetry}>
@@ -188,11 +233,24 @@ export function AppDashboard() {
   )
 
   return (
-    <div
-      className="pn-app-shell relative min-h-screen overflow-hidden bg-surface-base text-ink-primary"
-      data-theme="nexacliniq"
+    <ConfigProvider
+      theme={{
+        token: {
+          colorPrimary: '#18A07D',
+          colorInfo: '#4D8FFF',
+          colorSuccess: '#18A07D',
+          colorWarning: '#F59E0B',
+          colorError: '#EF4444',
+          borderRadius: 12,
+          fontFamily: 'DM Sans, sans-serif',
+        },
+      }}
+    >
+      <div
+        className="pn-app-shell pn-workspace-quiet relative min-h-screen overflow-x-hidden bg-[#08101c] text-ink-primary"
+        data-theme="nexacliniq"
       style={{
-        ['--sidebar-width' as string]: '220px',
+        ['--sidebar-width' as string]: '236px',
         ['--topbar-height' as string]: '72px',
         ['--accent-purple' as string]: '#7F77DD',
         ['--dot-api' as string]: '#1D9E75',
@@ -200,43 +258,45 @@ export function AppDashboard() {
         ['--dot-live' as string]: '#D85A30',
       }}
     >
-      <video
-        className="pointer-events-none fixed inset-0 h-full w-full object-cover object-center scale-[1.03] opacity-35"
-        autoPlay
-        muted
-        loop
-        playsInline
-        preload="metadata"
+      <div
         aria-hidden="true"
-        disablePictureInPicture
-      >
-        <source src="/videos/video4.mp4" type="video/mp4" />
-      </video>
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_20%_0%,rgba(127,119,221,0.20),transparent_34%),radial-gradient(circle_at_85%_10%,rgba(29,158,117,0.16),transparent_30%),linear-gradient(180deg,rgba(6,10,20,0.62)_0%,rgba(6,10,20,0.78)_100%)]" />
-      <button
-        className="md:hidden fixed z-50 top-2 left-2 px-3 py-1.5 text-xs rounded border border-line bg-surface-base/70 backdrop-blur"
-        onClick={() => setSidebarOpen(!sidebarOpen)}
-        aria-label="Toggle sidebar"
-      >
-        Menu
-      </button>
-      <div className="relative z-10 flex min-h-screen">
-        <Sidebar />
-        <div className="flex-1 md:ml-[var(--sidebar-width)]">
-          <header className="pn-topbar-shell fixed top-0 right-0 left-0 md:left-[var(--sidebar-width)] h-[var(--topbar-height)] z-30">
-            <div className="h-full px-5 md:px-6 flex items-center justify-between gap-4">
-              <div className="min-w-0 flex items-center gap-3 md:gap-4">
+        className="pointer-events-none fixed inset-0 bg-[linear-gradient(180deg,#08101c_0%,#0a1423_55%,#070e18_100%)]"
+      />
+      <div className="relative z-10 flex min-h-screen min-w-0">
+        {sidebarOpen ? (
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-30 bg-slate-950/70 backdrop-blur-[1px] md:hidden"
+            onClick={closeMobileSidebar}
+          />
+        ) : null}
+        <Sidebar activeTab={normalizedTab} onCloseMobile={closeMobileSidebar} />
+        <div className="flex-1 min-w-0 md:ml-[var(--sidebar-width)]">
+          <header className="pn-topbar-shell fixed top-0 right-0 left-0 md:left-[var(--sidebar-width)] h-[var(--topbar-height)] z-20">
+            <div className="h-full px-3 sm:px-5 md:px-6 flex items-center justify-between gap-2 sm:gap-4">
+              <div className="min-w-0 flex items-center gap-2.5 md:gap-4">
+                <button
+                  ref={menuButtonRef}
+                  type="button"
+                  className="md:hidden shrink-0 rounded-md border border-white/20 bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-slate-800"
+                  onClick={() => setSidebarOpen(!sidebarOpen)}
+                  aria-label="Toggle sidebar"
+                  aria-expanded={sidebarOpen}
+                  aria-controls="workspace-sidebar"
+                >
+                  Menu
+                </button>
                 <div className="hidden md:block h-8 w-[3px] rounded-full bg-gradient-to-b from-cyan-300 via-indigo-400 to-emerald-300 opacity-90" />
                 <div className="min-w-0">
-                  <p className="pn-topbar-kicker">NexaCliniQ Workspace</p>
+                  <p className="pn-topbar-kicker truncate">NexaCliniQ Workspace</p>
                   <h1 className="pn-topbar-title truncate">{title}</h1>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {isAdmin ? (
                   <button
                     type="button"
-                    className="pn-admin-btn rounded-md px-3 py-1.5 text-xs border"
+                    className="pn-admin-btn rounded-md px-2.5 sm:px-3 py-1.5 text-xs border whitespace-nowrap"
                     onClick={() => navigate('/admin-site')}
                   >
                     Admin Console
@@ -244,14 +304,14 @@ export function AppDashboard() {
                 ) : null}
                 <button
                   type="button"
-                  className="pn-admin-btn rounded-md px-3 py-1.5 text-xs border"
+                  className="pn-admin-btn hidden sm:inline-flex rounded-md px-3 py-1.5 text-xs border whitespace-nowrap"
                   onClick={() => navigate('/profile')}
                 >
                   Profile
                 </button>
                 <button
                   type="button"
-                  className="pn-admin-btn rounded-md px-3 py-1.5 text-xs border"
+                  className="pn-admin-btn rounded-md px-2.5 sm:px-3 py-1.5 text-xs border whitespace-nowrap"
                   onClick={() => void onLogout()}
                 >
                   Logout
@@ -259,7 +319,7 @@ export function AppDashboard() {
                 <button
                   type="button"
                   onClick={() => navigate('/profile')}
-                  className="pn-avatar h-8 w-8 rounded-full text-[11px] font-semibold inline-flex items-center justify-center"
+                  className="pn-avatar h-8 w-8 rounded-full text-[11px] font-semibold inline-flex items-center justify-center shrink-0"
                   aria-label="Open profile settings"
                 >
                   {getInitials(user?.name)}
@@ -267,11 +327,12 @@ export function AppDashboard() {
               </div>
             </div>
           </header>
-          <main className="h-screen pt-[var(--topbar-height)] overflow-auto p-5">
-            {content}
+          <main className="h-screen pt-[var(--topbar-height)] overflow-y-auto overflow-x-hidden">
+            <div className="p-3.5 sm:p-5">{content}</div>
           </main>
         </div>
       </div>
-    </div>
+      </div>
+    </ConfigProvider>
   )
 }

@@ -90,7 +90,6 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
     await harness.attachToPage(page)
     await signInViaLoginPage(page, ISOLATED_RESEARCHER)
     await verifySignedInResearcherRole(page, ISOLATED_RESEARCHER.email)
-    const dashboardUrl = page.url()
 
     const scope = createLiveRunScope('E2E-REG')
     const dedicatedProjectName = scope.tagged('Dedicated Live Project')
@@ -127,7 +126,7 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
         status: 'Completed',
       })
       await expect(milestoneRowLocator(page, runMilestoneTitle)).toContainText('Y2 Q4')
-      await expect(milestoneRowLocator(page, runMilestoneTitle)).toContainText('Status: Completed · Budget: $14.5M')
+      await expect(milestoneRowLocator(page, runMilestoneTitle)).toContainText('Status: Completed · Budget: $14.5M USD')
 
       expect(scope.recordIds.risks.get(runRiskTitle)).toBe(createdRisk.id)
       expect(scope.recordIds.milestones.get(runMilestoneTitle)).toBe(createdMilestone.id)
@@ -196,6 +195,10 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
       await page.getByRole('button', { name: 'Save note', exact: true }).click()
       await expect(page.getByText(safeCsvProbeNote, { exact: true })).toBeVisible()
 
+      const financialPlanningUrl = page.url()
+      expect(new URL(financialPlanningUrl).pathname).toBe('/app')
+      expect(new URL(financialPlanningUrl).searchParams.get('tab')).toBe('financial-planning')
+
       const fpJson = await verifyPrivateReportDownload({
         page,
         context,
@@ -210,7 +213,7 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: financialPlanningUrl,
       })
 
       const fpCsv = await verifyPrivateReportDownload({
@@ -227,13 +230,16 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: financialPlanningUrl,
       })
 
       // 5. Reload and verify History & Reports keeps Case 1 v1 ($0.00) & v2 ($10.00) and downloads identical SHA-256 bytes
       await page.reload({ waitUntil: 'domcontentloaded' })
       await openSidebarTab(page, 'History & Reports')
       await waitForHistoryLoaded(page)
+      const historyUrl = page.url()
+      expect(new URL(historyUrl).pathname).toBe('/app')
+      expect(new URL(historyUrl).searchParams.get('tab')).toBe('history')
       await page.getByPlaceholder('Filter by scenario, project, or report').fill(scope.tag)
 
       const case1V1Row = page
@@ -269,7 +275,7 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: historyUrl,
       })
 
       const historyCsv = await verifyPrivateReportDownload({
@@ -286,7 +292,7 @@ test.describe('MODE A (Isolated) — Regression Coverage for Phase 2B/2D Live-Te
         expectedNpv: 10,
         expectedCurrency: 'USD',
         expectedFormulaNoteRaw: safeCsvProbeNote,
-        expectedDashboardUrl: dashboardUrl,
+        expectedDashboardUrl: historyUrl,
       })
 
       expect(historyJson.sha256Hex).toBe(fpJson.sha256Hex)

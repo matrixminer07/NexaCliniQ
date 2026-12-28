@@ -341,7 +341,7 @@ export async function waitForRiskRegisterLoaded(page: Page): Promise<void> {
   const refreshBtn = page.getByRole('button', { name: 'Refresh risk register' })
   await expect(refreshBtn).toBeVisible()
   await expect(refreshBtn).toBeEnabled({ timeout: 20_000 })
-  await assertAuthenticatedViewHealthy(page, 'Risk register')
+  await assertAuthenticatedViewHealthy(page, 'Risk Register')
 }
 
 export async function waitForRoadmapLoaded(page: Page): Promise<void> {
@@ -406,7 +406,7 @@ export async function loadRiskRegisterWithVerifiedListResponse(
   if (await heading.isVisible()) {
     await page.getByRole('button', { name: 'Refresh risk register' }).click()
   } else {
-    await openSidebarTab(page, 'Risk register')
+    await openSidebarTab(page, 'Risk Register')
   }
 
   const response = await listResponsePromise
@@ -418,12 +418,12 @@ export async function loadRiskRegisterWithVerifiedListResponse(
 
   await waitForRiskRegisterLoaded(page)
 
-  // Ensure no severity/status filter is hiding records (default state is "All").
-  const allSeverityBtn = page.getByRole('button', { name: /^All\s*\(/i })
+  // Ensure no severity/status filter is hiding records (default state is "All severities").
+  const allSeverityBtn = page.getByRole('button', { name: 'All severities', exact: true })
   if ((await allSeverityBtn.count()) > 0) {
     await allSeverityBtn.first().click()
   }
-  const statusFilterSelect = page.getByLabel('Filter risks by status')
+  const statusFilterSelect = page.getByLabel('Filter by status')
   if ((await statusFilterSelect.count()) > 0) {
     await statusFilterSelect.selectOption('all')
   }
@@ -544,7 +544,7 @@ export async function createTrackedRisk(
   scope?: LiveRunScope,
   options?: { probability?: string; impact?: string; severity?: 'high' | 'medium' | 'low'; dueQuarter?: string }
 ): Promise<{ title: string; id: string }> {
-  await openSidebarTab(page, 'Risk register')
+  await openSidebarTab(page, 'Risk Register')
   await waitForRiskRegisterLoaded(page)
 
   let capturedId: string | undefined
@@ -601,7 +601,7 @@ export async function editTrackedRisk(
     mitigation: string
   }
 ): Promise<void> {
-  await openSidebarTab(page, 'Risk register')
+  await openSidebarTab(page, 'Risk Register')
   await waitForRiskRegisterLoaded(page)
 
   const cards = riskCardLocator(page, params.title)
@@ -660,7 +660,7 @@ export async function createTrackedMilestone(
     await page.getByLabel('Phase name *').fill(phaseName)
     await page.getByLabel('Milestone title *').fill(title)
     if (options?.budgetMusd !== undefined) {
-      await page.getByLabel('Budget ($M)').fill(options.budgetMusd)
+      await page.getByLabel('Budget (USD $M)').fill(options.budgetMusd)
     }
     if (options?.year !== undefined) {
       await page.getByLabel('Year (1–5)').selectOption(options.year)
@@ -976,7 +976,7 @@ export async function cleanupTrackedRisk(
   title: string,
   expectedId?: string
 ): Promise<'deleted' | 'already_absent'> {
-  await openSidebarTab(page, 'Risk register')
+  await openSidebarTab(page, 'Risk Register')
   await waitForRiskRegisterLoaded(page)
 
   const cards = riskCardLocator(page, title)
@@ -988,11 +988,16 @@ export async function cleanupTrackedRisk(
     )
   }
 
+  await cards.getByRole('button', { name: 'Delete', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: /Delete risk\?/i })
+  await expect(dialog).toBeVisible({ timeout: 10_000 })
+  await expect(dialog).toContainText(title)
+
   const deletePromise = page.waitForResponse(
     (res) => res.request().method() === 'DELETE' && res.url().includes('/rest/v1/risk_register_items'),
     { timeout: 20_000 }
   )
-  await cards.getByRole('button', { name: 'Delete', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Delete risk', exact: true }).click()
   const deleteRes = await deletePromise
   expect(deleteRes.ok(), `DELETE risk "${title}" failed with HTTP ${deleteRes.status()}`).toBe(true)
   if (expectedId) {
@@ -1022,11 +1027,16 @@ export async function cleanupTrackedMilestone(
     )
   }
 
+  await rows.getByRole('button', { name: 'Delete', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: /Delete milestone\?/i })
+  await expect(dialog).toBeVisible({ timeout: 10_000 })
+  await expect(dialog).toContainText(title)
+
   const deletePromise = page.waitForResponse(
     (res) => res.request().method() === 'DELETE' && res.url().includes('/rest/v1/roadmap_milestones'),
     { timeout: 20_000 }
   )
-  await rows.getByRole('button', { name: 'Delete', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Delete milestone', exact: true }).click()
   const deleteRes = await deletePromise
   expect(deleteRes.ok(), `DELETE milestone "${title}" failed with HTTP ${deleteRes.status()}`).toBe(true)
   if (expectedId) {
@@ -1198,7 +1208,7 @@ export async function verifyScopedCleanupAfterReload(page: Page, scope: LiveRunS
   await assertWorkspaceLoaded(page)
 
   if (scope.riskTitles.length > 0) {
-    await openSidebarTab(page, 'Risk register')
+    await openSidebarTab(page, 'Risk Register')
     await waitForRiskRegisterLoaded(page)
     for (const riskTitle of scope.riskTitles) {
       await expect(riskCardLocator(page, riskTitle)).toHaveCount(0)
